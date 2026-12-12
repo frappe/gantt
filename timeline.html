@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <title>Timeline</title>
+        <link rel="stylesheet" href="dist/frappe-gantt-timeline.css" />
+        <style>
+            body {
+                margin: 0;
+                font-family: system-ui, sans-serif;
+            }
+            .bar {
+                display: flex;
+                gap: 8px;
+                padding: 12px;
+            }
+            #timeline {
+                height: 480px;
+                border-top: 1px solid #ededed;
+            }
+        </style>
+    </head>
+    <body>
+        <div class="bar">
+            <button data-zoom="Hour">Hour</button>
+            <button data-zoom="Day">Day</button>
+            <button data-zoom="Week">Week</button>
+            <button data-zoom="Month">Month</button>
+            <span id="note"></span>
+        </div>
+        <div id="timeline"></div>
+        <script type="module">
+            import { Timeline } from './dist/frappe-gantt-timeline.es.js';
+
+            const day = (offset) => {
+                const date = new Date();
+                date.setDate(date.getDate() + offset);
+                return date.toLocaleDateString('en-CA');
+            };
+            const tasks = [
+                {
+                    id: '1',
+                    name: 'Design',
+                    start: day(-6),
+                    end: day(2),
+                    progress: 60,
+                    tone: 'blue',
+                },
+                {
+                    id: '2',
+                    name: 'Build',
+                    start: day(3),
+                    end: day(14),
+                    depends_on: ['1'],
+                    tone: 'green',
+                },
+                {
+                    id: '3',
+                    name: 'Review',
+                    start: day(15),
+                    end: day(18),
+                    depends_on: ['2'],
+                    tone: 'amber',
+                },
+                {
+                    id: '4',
+                    name: 'Launch',
+                    start: day(19),
+                    end: day(19),
+                    point: true,
+                    depends_on: ['3'],
+                    tone: 'red',
+                },
+            ].map((task) => ({
+                ...task,
+                editable: true,
+                resizable: !task.point,
+            }));
+
+            const timeline = new Timeline({
+                parent: document.querySelector('#timeline'),
+                tasks,
+                zoom: 'Day',
+                column_label: 'Task',
+                show_links: true,
+                get_range: () => ({ from: day(-30), to: day(60) }),
+                on_select: (task) => {
+                    document.querySelector('#note').textContent = task
+                        ? task.name
+                        : '';
+                },
+                on_change: (task, dates) => {
+                    Object.assign(task, dates);
+                    document.querySelector('#note').textContent =
+                        `${task.name}: ${task.start} to ${task.end}`;
+                    timeline.render();
+                },
+                go_to: (date) => timeline.scroll_to(date, 'start', 'smooth'),
+            });
+            timeline.render();
+
+            for (const button of document.querySelectorAll('[data-zoom]')) {
+                button.addEventListener('click', () =>
+                    timeline.set_zoom(button.dataset.zoom),
+                );
+            }
+        </script>
+    </body>
+</html>

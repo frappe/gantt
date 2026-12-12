@@ -156,6 +156,129 @@ Frappe Gantt exposes a few helpful methods for you to interact with the chart:
 | `.scroll_current`   | Scrolls to the current date                           | No parameters.                                                                                                                                                               |
 | `.update_task`      | Re-renders a specific task bar alone                  | `task_id` - id of task and `new_details` - object containing the task properties to be updated.                                                                              |
 
+## Timeline
+
+`frappe-gantt/timeline` is a second, separate entry. It is the timeline of the Frappe desk Gantt view: names on the left, dates on top, one row per task, with groups, columns, dependency arrows, days off and drag to change dates. It draws HTML, not SVG, and only the rows on screen.
+
+```js
+import { Timeline } from 'frappe-gantt/timeline';
+import 'frappe-gantt/timeline.css';
+
+const tasks = [
+    {
+        id: '1',
+        name: 'Design',
+        start: '2026-03-02',
+        end: '2026-03-12',
+        progress: 40,
+        tone: 'blue',
+        editable: true,
+        resizable: true,
+    },
+    {
+        id: '2',
+        name: 'Build',
+        start: '2026-03-13',
+        end: '2026-03-27',
+        depends_on: ['1'],
+        tone: 'green',
+        editable: true,
+    },
+];
+
+const timeline = new Timeline({
+    parent: document.querySelector('#timeline'),
+    tasks,
+    zoom: 'Day',
+    column_label: 'Task',
+    show_links: true,
+    // only the dates that changed are given
+    on_change: (task, dates) => {
+        Object.assign(task, dates);
+        timeline.render({ keep_scroll: true });
+    },
+});
+timeline.render();
+```
+
+Give the parent a height: the timeline fills it and scrolls inside it.
+
+Task fields besides `id`, `name`, `start` and `end`:
+
+-   `editable`: the bar can be dragged to new dates (needs `on_change`); `resizable` also lets its ends be dragged.
+-   `point`: a one-day milestone, drawn as a diamond.
+-   `progress`: 0 to 100.
+-   `depends_on`: the ids of the tasks it waits for (arrows show with `show_links`).
+-   `tone`: the bar colour, `blue`, `green`, `amber` or `red`; without it the bar is grey.
+-   `state`: one of `STATES`. It adds the class `state-<state>` (a `draft` bar is dashed). A `stopped` row has its name struck through. `done` and `stopped` rows do not count for `resource` clashes.
+-   `done`: shows a check on the bar and greys the name.
+-   `stopped`: a short text, such as "Cancelled", shown after the name; it also greys the name.
+-   `status`: a text for screen readers and the tooltip.
+-   `hidden`: the row is not drawn.
+-   `custom_class`: more classes for the bar.
+-   `values`: the row's own data, for `resource` and `moves_waiting`.
+
+Dates are strings: `YYYY-MM-DD`, or `YYYY-MM-DD HH:mm:ss` with `datetime: true`. The timeline reads them as wall time (in UTC), so every day has 24 hours, also on the days the clocks change.
+
+The parent sets the sizes with CSS variables: `--gantt-name-width` (default `280px`, set it to `0px` on phones), `--gantt-row-height` (`40px`) and `--gantt-head-height` (`48px`). Colours, spaces and fonts use Frappe's design tokens (`--bg-color`, `--ink-gray-7` and others), each with a fallback.
+
+### Timeline options
+
+| **Option**                                | **Description**                                                                                                                                                        | **Default**                                             |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `parent`                                  | The element the timeline draws in. Its children are replaced.                                                                                                          | required                                                |
+| `tasks`                                   | The rows. See the task fields above.                                                                                                                                   | required                                                |
+| `show_links`                              | Draw the dependency arrows.                                                                                                                                            | `false`                                                 |
+| `zoom`                                    | `Hour`, `Day`, `Week` or `Month`.                                                                                                                                      | `Day`                                                   |
+| `datetime`                                | The dates have a time.                                                                                                                                                 | `false`                                                 |
+| `column_label`                            | The heading of the name column, and the name in the add menu ("Add Task on ...").                                                                                      | none                                                    |
+| `texts`                                   | The texts the timeline shows, by key. See `DEFAULT_TEXTS` for the keys and the English texts.                                                                          | `DEFAULT_TEXTS`                                         |
+| `language`                                | The language of the dates, as a language code.                                                                                                                         | `en`                                                    |
+| `month_first`                             | In English, the month comes before the day.                                                                                                                            | `true`                                                  |
+| `week_start`                              | The first day of the week, `0` for Sunday.                                                                                                                             | `0`                                                     |
+| `today()`, `now()`                        | Today, and now, as date strings.                                                                                                                                       | the browser's clock                                     |
+| `button_html(opts)`                       | The HTML of a button: `label`, `icon`, `variant`, `size`, `css_class`, `attrs`.                                                                                        | a plain `<button class="gantt-button">`                 |
+| `icon_html(name, size)`                   | The HTML of an icon.                                                                                                                                                   | a small set of SVG icons                                |
+| `tooltip`                                 | `{ make(anchor), delegate(root, selector) }`. `make` gives `{ set_text(text, el), show(now), hide() }`. `delegate` can return a function that removes its listeners.   | the `title` attribute                                   |
+| `add_menu`                                | `{ make({ on_close }) }`, which gives `{ open(items, x, y), destroy() }` (`destroy` is optional). `on_close('outside')` for a click outside it.                        | a plain list of buttons                                 |
+| `user_name(user)`                         | The full name of a user, for "moved by" and leave notes.                                                                                                               | the user as it is                                       |
+| `format_number(number)`                   | A count in a group row.                                                                                                                                                | `String(number)`                                        |
+| `get_rows()`                              | Rows with groups: `{type: 'group', key, open, count, total, label_html}`, `{type: 'task', task, group}`, `{type: 'more', key, text}`. `label_html` is HTML; escape it. | the tasks                                               |
+| `get_columns()`                           | Columns after the name: `{key, label, width, align, html(task)}`. `align: 'end'` puts the value on the right. `html` gives HTML; escape it.                            | none                                                    |
+| `get_range()`                             | The loaded dates, as `{from, to}`.                                                                                                                                     | the first start to the last end of the tasks, and today |
+| `get_calendar()`                          | Days off: `{holidays, covered, off, busy}`.                                                                                                                            | weekends are off                                        |
+| `load_calendar(from, to)`                 | Loads the days off for these dates before a dragged bar drops. Return a promise only while it loads, else `null`.                                                      | none                                                    |
+| `get_empty()`                             | An element or a text to show when there are no rows.                                                                                                                   | nothing                                                 |
+| `on_select(task)`, `on_open(task)`        | A row is clicked, or double-clicked.                                                                                                                                   | none                                                    |
+| `on_add(date)`                            | A click on an empty place in a row; the add menu shows first.                                                                                                          | none                                                    |
+| `on_change(task, dates, warning)`         | A bar is dragged to new dates. `dates` has only the changed `start` and `end`.                                                                                         | none                                                    |
+| `go_to(date, task)`                       | The chip at the edge of an off-screen bar is clicked.                                                                                                                  | scrolls to the date                                     |
+| `on_toggle_group(key)`, `on_toggle_all()` | A group row, or the button to open or close all groups, is clicked.                                                                                                    | none                                                    |
+| `on_filter()`                             | The Filter button in a `more` row is clicked.                                                                                                                          | none                                                    |
+| `on_escape()`                             | Escape is pressed in the timeline.                                                                                                                                     | none                                                    |
+| `on_visible({from, to})`                  | The dates on screen changed, after scrolling stops. Use it to load more dates.                                                                                         | none                                                    |
+| `resource`                                | A key in each task's `values`. A drag warns when the row overlaps another row with the same value.                                                                     | none                                                    |
+| `moves_waiting(values)`                   | Returns true for a row that moves when a row it waits for ends later. The drag shows where it goes.                                                                    | none                                                    |
+| `find_task(id)`                           | A task that is not in `tasks`, for warnings about rows it waits for.                                                                                                   | none                                                    |
+| Frappe-only hooks                         | `on_end`, `on_late_draw`, `on_locked_drag`, `columns_button`, `get_covered_width`. The Frappe desk uses them; a page can leave them out.                               | none                                                    |
+
+Methods:
+
+-   `render({ keep_scroll, keep_rows, show })`: draws again. `keep_scroll` keeps the place; `show` is `{date, where}` to scroll to.
+-   `set_tasks(tasks)`: new tasks, keeping the place.
+-   `set_zoom(zoom)`: a new zoom; an unknown zoom is ignored.
+-   `set_selected(id)`: marks a row as selected and shows its arrows.
+-   `set_show_links(show)`: shows or hides all arrows.
+-   `scroll_to(date, where, behavior)`: `where` is `start` or `center`; `behavior` is `auto` or `smooth`.
+-   `show_date(date)`: scrolls to a date, and asks for its dates with `on_visible` when they are not drawn.
+-   `destroy()`: removes the timeline and its listeners.
+
+`STATES` lists the state keys in the order a colour key shows them; `texts` has their labels (`state_late`, `state_late_meaning` and so on).
+
+To translate the timeline, give every text in `texts`. A text keeps its `{0}`, `{1}` places; the timeline fills them in.
+
+Open `timeline.html` after `pnpm run build` to try it.
+
 ## Development Setup
 
 If you want to contribute enhancements or fixes:
