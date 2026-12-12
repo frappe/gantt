@@ -26,6 +26,7 @@ const ZOOMS = {
 };
 const TOOLTIP_PARTS = '.gantt-bar, .gantt-point, [data-tooltip]';
 const MINUTES_PER_DAY = 1440;
+const PHONE = '(max-width: 767.98px)';
 // room for the month name to stay on screen while its first days scroll away
 const UPPER_LABEL_ROOM = 130;
 // browsers can't place things right further than this; Firefox stops first, at about 17.9 million
@@ -311,14 +312,14 @@ export class Timeline {
         );
         this.resize_observer = new ResizeObserver(() => {
             this.tooltip.hide();
-            if (
-                this.render_waiting ||
-                (this.origin && this.drawn_phone !== this.is_phone())
-            )
-                this.render_late();
+            if (this.render_waiting) this.render_late();
             else this.on_scroll();
         });
         this.resize_observer.observe(this.wrapper);
+        // the columns hide on phones, also when the window changes but the timeline does not
+        this.phone_query = window.matchMedia(PHONE);
+        this.on_phone_change = () => this.origin && this.render_late();
+        this.phone_query.addEventListener('change', this.on_phone_change);
     }
 
     /** Removes the timeline from its parent; it can't be used after this. */
@@ -327,6 +328,7 @@ export class Timeline {
         this.cancel_drag();
         this.render_waiting = false;
         this.resize_observer.disconnect();
+        this.phone_query.removeEventListener('change', this.on_phone_change);
         cancelAnimationFrame(this.scroll_frame);
         clearTimeout(this.visible_timer);
         this.hide_tooltip();
@@ -506,7 +508,7 @@ export class Timeline {
         this.drawn_days = null;
         if (show) {
             this.first_scroll_done = true;
-            this.scroll_to(show.date, show.where);
+            this.scroll_to(show.date, show.where, 'auto', { rows: show.rows });
         } else if (keep_scroll && anchor) {
             this.first_scroll_done = true;
             const index = kept ? this.index_by_key.get(kept.key) : undefined;
@@ -676,7 +678,7 @@ export class Timeline {
         const name =
             this.wrapper.contains(el) &&
             el !== this.wrapper &&
-            FOCUSABLE.find((name) => el.classList.contains(name));
+            FOCUSABLE.find((part) => el.classList.contains(part));
         if (!name) return null;
         const [index] =
             [...this.drawn].find(([, row]) => row.el.contains(el)) || [];
@@ -850,8 +852,7 @@ export class Timeline {
 
     /** The columns beside the name: { key, label, width, align, html(task) }. */
     set_columns() {
-        this.drawn_phone = this.is_phone();
-        this.columns = this.drawn_phone ? [] : this.opts.get_columns?.() || [];
+        this.columns = this.is_phone() ? [] : this.opts.get_columns?.() || [];
         const width = this.columns.reduce(
             (sum, column) => sum + column.width,
             0,
@@ -1540,7 +1541,7 @@ export class Timeline {
     }
 
     is_phone() {
-        return window.matchMedia('(max-width: 767.98px)').matches;
+        return window.matchMedia(PHONE).matches;
     }
 
     format(value) {
@@ -1955,9 +1956,11 @@ export class Timeline {
         const moved = new Map(
             [...this.preview_of(drag.task, start, end)]
                 .slice(1)
-                .map(([id, { start, end }]) => [
+                .map(([id, row]) => [
                     id,
-                    end ? { start, end } : { start },
+                    row.end
+                        ? { start: row.start, end: row.end }
+                        : { start: row.start },
                 ]),
         );
         this.opts.on_change(drag.task, dates, warning, moved);
@@ -2000,7 +2003,7 @@ export class Timeline {
     /** With `rows`, also scrolls down to the bars there: in one scroll, as a second stops the first. */
     scroll_to(date, where = 'start', behavior = 'auto', { rows = false } = {}) {
         if (!this.origin) {
-            this.show_waiting = { date, where };
+            this.show_waiting = { date, where, rows };
             return;
         }
         const view = this.view_width();
@@ -2042,13 +2045,17 @@ export class Timeline {
 
     /** Scrolls to a date; one further away than the canvas has its dates loaded first. */
     show_date(date) {
-        if (!this.origin) return this.scroll_to(date);
-        if (this.is_drawn(date)) return this.scroll_to(date, 'start', 'smooth');
-        const days = Math.ceil(this.view_width() / this.day_width);
+        if (this.origin && this.is_drawn(date))
+            return this.scroll_to(date, 'start', 'smooth');
+        const width = this.origin
+            ? this.view_width()
+            : this.wrapper.clientWidth || innerWidth;
+        const days = Math.ceil(width / ZOOMS[this.zoom].day_width);
         this.opts.on_visible?.({
             from: format_date(parse(date), DATE),
             to: format_date(add_days(parse(date), days), DATE),
         });
+        if (!this.origin) return this.scroll_to(date);
         this.render({ keep_scroll: true });
         if (this.render_waiting) this.show_waiting = { date, where: 'start' };
         else this.scroll_to(date);
