@@ -208,7 +208,7 @@ The timeline does not change your tasks. After a drag, `on_change` must save the
 
 Task fields besides `id`, `name`, `start` and `end`:
 
--   `editable`: the bar can be dragged to new dates (needs `on_change`); `resizable` also lets its ends be dragged.
+-   `editable`: the bar can be dragged to new dates (needs `on_change`); `resizable` also lets its ends be dragged. Drags work with a mouse or pen; a finger scrolls.
 -   `point`: a one-day milestone, drawn as a diamond.
 -   `progress`: 0 to 100.
 -   `depends_on`: the ids of the tasks it waits for (arrows show with `show_links`).
@@ -235,7 +235,7 @@ To give one bar its own colour, add a class that starts with `color-` (in `custo
 
 Dates are strings: `YYYY-MM-DD`, or `YYYY-MM-DD HH:mm:ss` with `datetime: true`. The timeline reads them as wall time (in UTC), so every day has 24 hours, also on the days the clocks change.
 
-The parent sets the sizes with CSS variables: `--gantt-name-width` (default `280px`, set it to `0px` on phones), `--gantt-row-height` (`40px`, always in px) and `--gantt-head-height` (`48px`). Colours, spaces and fonts use Frappe's design tokens (`--bg-color`, `--ink-gray-7` and others), each with a fallback.
+The parent needs a width and a height of its own (in a flex row, give it `flex: 1`); with neither, nothing is drawn. Without `get_range`, the canvas covers only the tasks' dates, so `show_date()` past them stops at the canvas end. The parent sets the sizes with CSS variables: `--gantt-name-width` (default `280px`; under 768px wide the timeline sets `0px` itself, so set your own value only for wide screens), `--gantt-row-height` (`40px`, always in px) and `--gantt-head-height` (`48px`). Colours, spaces and fonts use Frappe's design tokens, each with a light-theme fallback. For a dark theme, set these on the parent: `--bg-color`, `--border-color`, `--ink-gray-3` to `--ink-gray-9`, `--surface-gray-1` to `--surface-gray-5`, `--outline-gray-3`, `--outline-gray-4`, and the state colours `--ink-*`, `--surface-*` and `--outline-*` in blue, green, amber and red (see `src/timeline/timeline.css` for the exact list).
 
 ### Timeline options
 

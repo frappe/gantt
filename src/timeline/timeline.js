@@ -311,7 +311,11 @@ export class Timeline {
         );
         this.resize_observer = new ResizeObserver(() => {
             this.tooltip.hide();
-            if (this.render_waiting) this.render_late();
+            if (
+                this.render_waiting ||
+                (this.origin && this.drawn_phone !== this.is_phone())
+            )
+                this.render_late();
             else this.on_scroll();
         });
         this.resize_observer.observe(this.wrapper);
@@ -424,6 +428,10 @@ export class Timeline {
     set_zoom(zoom) {
         if (!ZOOMS[zoom]) return;
         this.cancel_drag();
+        if (!this.origin) {
+            this.zoom = zoom;
+            return this.render();
+        }
         const left = this.wrapper.scrollLeft;
         // today's line stays where it is, or else the middle of the screen does
         const today_x = this.today_x() - left;
@@ -842,7 +850,8 @@ export class Timeline {
 
     /** The columns beside the name: { key, label, width, align, html(task) }. */
     set_columns() {
-        this.columns = this.is_phone() ? [] : this.opts.get_columns?.() || [];
+        this.drawn_phone = this.is_phone();
+        this.columns = this.drawn_phone ? [] : this.opts.get_columns?.() || [];
         const width = this.columns.reduce(
             (sum, column) => sum + column.width,
             0,
@@ -1990,6 +1999,10 @@ export class Timeline {
 
     /** With `rows`, also scrolls down to the bars there: in one scroll, as a second stops the first. */
     scroll_to(date, where = 'start', behavior = 'auto', { rows = false } = {}) {
+        if (!this.origin) {
+            this.show_waiting = { date, where };
+            return;
+        }
         const view = this.view_width();
         const x = this.x_of(date);
         const left =
@@ -2029,6 +2042,7 @@ export class Timeline {
 
     /** Scrolls to a date; one further away than the canvas has its dates loaded first. */
     show_date(date) {
+        if (!this.origin) return this.scroll_to(date);
         if (this.is_drawn(date)) return this.scroll_to(date, 'start', 'smooth');
         const days = Math.ceil(this.view_width() / this.day_width);
         this.opts.on_visible?.({
@@ -2436,6 +2450,9 @@ function make_default_menu({ on_close }) {
                 menu.append(button);
             }
             document.body.append(menu);
+            const { width, height } = menu.getBoundingClientRect();
+            menu.style.left = `${Math.max(8, Math.min(x, innerWidth - width - 8))}px`;
+            menu.style.top = `${Math.max(8, Math.min(y, innerHeight - height - 8))}px`;
             menu.querySelector('button')?.focus();
             document.addEventListener('pointerdown', on_outside, true);
             document.addEventListener('keydown', on_key, true);

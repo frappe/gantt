@@ -502,8 +502,10 @@
     right: 0;
 }
 
-.gantt-bar:hover > .gantt-handle {
-    background: var(--surface-gray-5, #c7c7c7);
+@media (hover: hover) {
+    .gantt-bar:hover > .gantt-handle {
+        background: var(--surface-gray-5, #c7c7c7);
+    }
 }
 
 .gantt-timeline.dragging {
@@ -736,6 +738,10 @@
 }
 
 @media (max-width: 767.98px) {
+    .gantt-timeline-host {
+        --gantt-name-width: 0px;
+    }
+
     .gantt-body::after,
     .gantt-name-head,
     .gantt-row:not(.gantt-group-row):not(.gantt-more-row) > .gantt-name {
@@ -920,6 +926,7 @@
 
 .gantt-add-menu-item {
     display: block;
+    white-space: nowrap;
     padding: var(--padding-xs, 4px) var(--padding-sm, 8px);
     border: 0;
     border-radius: var(--border-radius-sm, 4px);
