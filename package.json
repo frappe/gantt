@@ -1,15 +1,16 @@
 {
     "name": "frappe-gantt",
-    "version": "1.2.2",
+    "version": "1.3.0",
     "description": "A simple, modern, interactive gantt library for the web",
     "main": "src/index.js",
     "type": "module",
     "scripts": {
-        "dev": "vite build --watch",
-        "build": "vite build",
+        "dev": "node builder/dev.js",
+        "build": "vite build && vite build -c vite.timeline.config.js",
         "lint": "eslint src/**/*.js",
-        "prettier": "prettier --write \"{src/**/,tests/*,rollup.config}.{js,css}\"",
-        "prettier-check": "prettier --check \"{src/*,tests/*,rollup.config}.{js,css}\""
+        "prettier": "prettier --write \"{src/**/*,tests/*,rollup.config}.{js,css}\"",
+        "prettier-check": "prettier --check \"{src/**/*,tests/*,rollup.config}.{js,css}\"",
+        "test:timeline": "node --test tests/timeline_dates.test.js"
     },
     "repository": {
         "type": "git",
@@ -25,7 +26,13 @@
             "require": "./dist/frappe-gantt.umd.js",
             "import": "./dist/frappe-gantt.es.js",
             "style": "./dist/frappe-gantt.css"
-        }
+        },
+        "./timeline": {
+            "require": "./dist/frappe-gantt-timeline.umd.js",
+            "import": "./dist/frappe-gantt-timeline.es.js",
+            "style": "./dist/frappe-gantt-timeline.css"
+        },
+        "./timeline.css": "./dist/frappe-gantt-timeline.css"
     },
     "keywords": [
         "gantt",
@@ -45,6 +52,7 @@
         "eslint": "^9.15.0",
         "eslint-config-prettier": "^2.9.0",
         "eslint-plugin-prettier": "^2.6.0",
+        "moment": "^2.31.0",
         "postcss-nesting": "^12.1.2",
         "prettier": "3.2.5",
         "vite": "^5.2.10"
