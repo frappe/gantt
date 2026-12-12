@@ -111,6 +111,7 @@
     padding-bottom: calc(var(--spacing, 0.25rem) * 0.5);
 }
 
+/* integration hooks the Frappe desk uses: .gantt-columns-button, and .es-button with data-icon-button */
 .gantt-columns-button {
     flex-shrink: 0;
     margin: 0 var(--padding-xs, 5px) 0 calc(-1 * var(--padding-xs, 5px));
@@ -294,6 +295,7 @@
     background: var(--bg-color, #fff);
     color: var(--ink-gray-8, #171717);
     text-align: left;
+    font-family: inherit;
     font-size: var(--text-base, 14px);
     font-weight: var(--font-weight-regular, 420);
     letter-spacing: 0.02em;
@@ -380,6 +382,7 @@
     white-space: pre;
     font-variant-numeric: tabular-nums;
     transform: translateY(-50%);
+    font-family: inherit;
     font-size: var(--text-xs, 12px);
     font-weight: var(--font-weight-regular, 420);
     letter-spacing: 0.02em;
@@ -596,8 +599,8 @@
     background: var(--surface-gray-1, #f8f8f8);
 }
 
-/* a colour picked in the document's colour field wins over the status colour */
-.gantt-bar[class*='color-'] {
+/* a `color-<name>` class with --gantt-bar-color set gives the bar its own colour, over the status colour */
+.gantt-bar[class*=' color-'] {
     border-color: var(--gantt-bar-color);
     background: color-mix(
         in srgb,
@@ -606,7 +609,7 @@
     );
 }
 
-.gantt-bar[class*='color-'] > .gantt-bar-progress {
+.gantt-bar[class*=' color-'] > .gantt-bar-progress {
     background: color-mix(
         in srgb,
         var(--gantt-bar-color) 40%,
@@ -614,7 +617,7 @@
     );
 }
 
-.gantt-point[class*='color-'] {
+.gantt-point[class*=' color-'] {
     background: var(--gantt-bar-color);
 }
 
@@ -902,4 +905,32 @@
     font-size: var(--text-xs, 12px);
     font-weight: var(--font-weight-regular, 420);
     letter-spacing: 0.02em;
+}
+
+/* the add menu when the app gives no `add_menu` */
+.gantt-add-menu {
+    position: fixed;
+    z-index: 1050;
+    padding: var(--padding-xs, 4px);
+    border: 1px solid var(--border-color, #ededed);
+    border-radius: var(--border-radius-md, 8px);
+    background: var(--bg-color, #fff);
+    box-shadow: var(--shadow-md, 0 4px 12px rgba(0, 0, 0, 0.1));
+}
+
+.gantt-add-menu-item {
+    display: block;
+    padding: var(--padding-xs, 4px) var(--padding-sm, 8px);
+    border: 0;
+    border-radius: var(--border-radius-sm, 4px);
+    background: none;
+    color: var(--ink-gray-8, #171717);
+    font: inherit;
+    font-size: var(--text-sm, 13px);
+    cursor: pointer;
+}
+
+.gantt-add-menu-item:hover,
+.gantt-add-menu-item:focus-visible {
+    background: var(--surface-gray-2, #f3f3f3);
 }

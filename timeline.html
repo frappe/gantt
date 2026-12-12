@@ -29,8 +29,9 @@
             <span id="note"></span>
         </div>
         <div id="timeline"></div>
-        <script type="module">
-            import { Timeline } from './dist/frappe-gantt-timeline.es.js';
+        <script src="dist/frappe-gantt-timeline.umd.js"></script>
+        <script>
+            const { Timeline } = FrappeGanttTimeline;
 
             const day = (offset) => {
                 const date = new Date();

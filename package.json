@@ -5,11 +5,11 @@
     "main": "src/index.js",
     "type": "module",
     "scripts": {
-        "dev": "vite build --watch",
+        "dev": "node builder/dev.js",
         "build": "vite build && vite build -c vite.timeline.config.js",
         "lint": "eslint src/**/*.js",
-        "prettier": "prettier --write \"{src/**/,tests/*,rollup.config}.{js,css}\"",
-        "prettier-check": "prettier --check \"{src/*,tests/*,rollup.config}.{js,css}\"",
+        "prettier": "prettier --write \"{src/**/*,tests/*,rollup.config}.{js,css}\"",
+        "prettier-check": "prettier --check \"{src/**/*,tests/*,rollup.config}.{js,css}\"",
         "test:timeline": "node --test tests/timeline_dates.test.js"
     },
     "repository": {

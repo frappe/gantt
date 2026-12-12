@@ -144,6 +144,17 @@ function default_icon_html(name, size = 'sm') {
 
 const pad = (number) => String(number).padStart(2, '0');
 
+/** A task with no end ends on its start. */
+const task_end = (task) => task.end || task.start;
+
+function is_known_locale(locale) {
+    try {
+        return Intl.DateTimeFormat.supportedLocalesOf(locale).length > 0;
+    } catch {
+        return false;
+    }
+}
+
 const DEFAULTS = {
     zoom: 'Day',
     language: 'en',
@@ -154,10 +165,6 @@ const DEFAULTS = {
         const now = new Date();
         return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
     },
-    now: () => {
-        const now = new Date();
-        return `${DEFAULTS.today()} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-    },
     format_number: (number) => String(number),
     user_name: (user) => String(user ?? ''),
 };
@@ -167,30 +174,26 @@ const TIME = { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
 
 /** The timeline of a Gantt: sticky names on the left, sticky dates on top, one row per task. */
 export class Timeline {
-    /**
-     * @param {function} [opts.get_rows] the rows when they are not only tasks: `{type: "group", key, open, count,
-     *   total, label_html}`, `{type: "task", task}` and `{type: "more", key, text}`; null for the tasks
-     * @param {function} [opts.get_range] the loaded dates, as {from, to}: the timeline reaches a
-     *   screen further on each side so scrolling there can load more
-     * @param {function} [opts.load_calendar] loads the calendar for (from, to); returns a promise
-     *   while it is loading, else null
-     * @param {function} [opts.on_change] a bar dragged to new dates: (task, {start, end}, warning),
-     *   each date only when it changed; a task can be dragged when it has `editable`, and its ends
-     *   when it also has `resizable`
-     */
+    /** The width of a day at this zoom, in px. */
     static day_width(zoom) {
         return ZOOMS[zoom].day_width;
     }
 
+    /** The options are listed in the README. The caller's object is copied, not changed. */
     constructor(opts) {
-        this.opts = opts;
+        this.opts = { ...opts };
         for (const [key, value] of Object.entries(DEFAULTS)) {
-            if (opts[key] == null) opts[key] = value;
+            if (this.opts[key] == null) this.opts[key] = value;
         }
-        opts.go_to ||= (date) => this.scroll_to(date, 'start', 'smooth');
-        this.texts = { ...DEFAULT_TEXTS, ...opts.texts };
+        this.opts.go_to ||= (date) => this.scroll_to(date, 'start', 'smooth');
+        // the browser's clock on the app's today, so a fixed today opens on that day
+        this.opts.now ||= () => {
+            const now = new Date();
+            return `${this.opts.today()} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+        };
+        this.texts = { ...DEFAULT_TEXTS, ...this.opts.texts };
         this.formatters = {};
-        this.zoom = opts.zoom;
+        this.zoom = ZOOMS[this.opts.zoom] ? this.opts.zoom : DEFAULTS.zoom;
         this.selected_id = null;
         this.show_links = !!opts.show_links;
         this.make();
@@ -251,16 +254,11 @@ export class Timeline {
                 calendar: 'gregory',
                 numberingSystem: 'latn',
             };
-            try {
-                const locale = language === 'en' ? english : language;
-                this.formatters[key] = new Intl.DateTimeFormat(locale, options);
-            } catch {
-                // not a language code the browser knows
-                this.formatters[key] = new Intl.DateTimeFormat(
-                    english,
-                    options,
-                );
-            }
+            const locale = language === 'en' ? english : language;
+            this.formatters[key] = new Intl.DateTimeFormat(
+                is_known_locale(locale) ? locale : english,
+                options,
+            );
         }
         return this.formatters[key];
     }
@@ -321,8 +319,8 @@ export class Timeline {
 
     /** Removes the timeline from its parent; it can't be used after this. */
     destroy() {
-        this.cancel_drag();
         this.destroyed = true;
+        this.cancel_drag();
         this.render_waiting = false;
         this.resize_observer.disconnect();
         cancelAnimationFrame(this.scroll_frame);
@@ -445,10 +443,13 @@ export class Timeline {
 
     /** `show`: the {date, where} to scroll to, as for `scroll_to`. */
     render({ keep_scroll = false, keep_rows = false, show = null } = {}) {
+        if (this.destroyed) return;
         // a drag needs its bar, and a hidden timeline has no width or scroll: it draws after that
         this.render_waiting = Boolean(this.drag) || this.is_hidden;
         keep_rows ||= this.keep_rows_waiting;
         this.keep_rows_waiting = this.render_waiting && keep_rows;
+        show ||= this.show_waiting;
+        this.show_waiting = this.render_waiting ? show : null;
         if (this.render_waiting) return;
         this.hide_tooltip();
         const anchor = this.origin && this.time_at(this.wrapper.scrollLeft);
@@ -473,10 +474,10 @@ export class Timeline {
             }" style="width: calc(var(--gantt-name-width, 280px) + ${this.width}px)">
 				${this.header_html()}
 				<div class="gantt-body" ${this.rows.length ? `role="list"` : ''}>
-					<div class="gantt-grid" style="width: ${this.width}px"></div>
+					<div class="gantt-grid" style="width: ${this.width}px" aria-hidden="true"></div>
 					${
                         this.rows.length
-                            ? `<div class="gantt-space" style="height: ${this.row_top(
+                            ? `<div class="gantt-space" aria-hidden="true" style="height: ${this.row_top(
                                   this.rows.length,
                               )}px"></div>`
                             : `<div class="gantt-empty"></div>`
@@ -496,8 +497,10 @@ export class Timeline {
         }
         this.drawn_days = null;
         if (show) {
+            this.first_scroll_done = true;
             this.scroll_to(show.date, show.where);
         } else if (keep_scroll && anchor) {
+            this.first_scroll_done = true;
             const index = kept ? this.index_by_key.get(kept.key) : undefined;
             let to =
                 index === undefined ? top : this.row_top(index) - kept.offset;
@@ -519,7 +522,7 @@ export class Timeline {
 
     render_late() {
         this.render({ keep_scroll: true });
-        if (!this.render_waiting) this.opts.on_late_draw?.();
+        if (!this.render_waiting && !this.destroyed) this.opts.on_late_draw?.();
     }
 
     /** Every row has the same height, so a row's place is known also when it is not drawn. */
@@ -734,12 +737,16 @@ export class Timeline {
 
     /** From the first start to the last end of the tasks, and today. */
     tasks_range(today) {
-        const dates = this.tasks
-            .flatMap((task) => [task.start, task.end])
-            .filter(Boolean)
-            .map(parse)
-            .filter(is_valid);
-        return { from: min(today, ...dates), to: max(today, ...dates) };
+        let [from, to] = [today, today];
+        for (const task of this.tasks) {
+            for (const value of [task.start, task.end]) {
+                const date = value && parse(value);
+                if (!date || !is_valid(date)) continue;
+                if (is_before(date, from)) from = date;
+                if (is_after(date, to)) to = date;
+            }
+        }
+        return { from, to };
     }
 
     /** How far from today the timeline can go. */
@@ -799,13 +806,25 @@ export class Timeline {
                 x: this.opts.datetime ? x : x + this.day_width / 2,
                 width: 0,
             };
-        const end = is_before(parse(task.end), parse(task.start))
+        const end = is_before(parse(task_end(task)), parse(task.start))
             ? task.start
-            : task.end;
+            : task_end(task);
         const right = this.opts.datetime
             ? this.x_of(end)
             : this.x_of(end) + this.day_width;
         return { x, width: Math.max(6, right - x) };
+    }
+
+    /** Whether the task has no end of its own: drags keep it without one. */
+    has_no_end(task) {
+        return task.no_end ?? (!task.point && !task.end);
+    }
+
+    /** Whether the end is before the start: the bar is drawn at its start. */
+    has_bad_dates(task) {
+        if (task.bad_dates != null) return Boolean(task.bad_dates);
+        const end = parse(task_end(task));
+        return is_valid(end) && is_before(end, parse(task.start));
     }
 
     /** The part of a bar that is on the canvas; its width is 0 when none is. */
@@ -836,7 +855,7 @@ export class Timeline {
         return this.columns
             .map(
                 (column) =>
-                    `<span class="gantt-cell ellipsis ${column.align || ''}" style="width: ${
+                    `<span class="gantt-cell ellipsis ${esc(column.align || '')}" style="width: ${
                         column.width
                     }px">${esc(column.label)}</span>`,
             )
@@ -847,7 +866,7 @@ export class Timeline {
         if (!this.columns.length) return '';
         const cells = this.columns.map(
             (column) =>
-                `<span class="gantt-cell ${column.align || ''}" style="width: ${column.width}px">${
+                `<span class="gantt-cell ${esc(column.align || '')}" style="width: ${column.width}px">${
                     column.html(task) ||
                     `<span class="gantt-cell-empty">–</span>`
                 }</span>`,
@@ -1052,11 +1071,12 @@ export class Timeline {
         return [0, 6].includes(weekday(day));
     }
 
-    /** Null for a range too long to count. */
+    /** Null for a range too long to count, or with a date that is not valid. */
     working_days(start, end, own = null) {
         let count = 0;
         const last = parse(end);
         let day = parse(start);
+        if (!is_valid(last) || !is_valid(day)) return null;
         if (diff(last, day, 'days') > MAX_COUNTED_DAYS) return null;
         for (; !is_after(day, last, 'day'); day = add_days(day, 1)) {
             if (!this.is_off(day, own)) count++;
@@ -1147,7 +1167,8 @@ export class Timeline {
         const shown = this.clip(bar);
         if (!shown.width) return '';
         const dates = esc(this.format_range(span.start, span.end, false));
-        return `<div class="gantt-rollup state-${span.state}" style="left: ${shown.x}px; width: ${
+        const state = span.state ? `state-${esc(span.state)}` : '';
+        return `<div class="gantt-rollup ${state}" style="left: ${shown.x}px; width: ${
             shown.width
         }px"></div><span class="gantt-rollup-dates" style="left: ${
             bar.x + bar.width + 8
@@ -1156,10 +1177,13 @@ export class Timeline {
 
     /** With rows in other dates, also how many there are in all. */
     group_count({ count, total }) {
+        if (count == null) return '';
         const [shown, all] = [count, total].map((number) =>
             this.opts.format_number(number),
         );
-        return count === total ? shown : this.text('count_of', shown, all);
+        return total == null || count === total
+            ? shown
+            : this.text('count_of', shown, all);
     }
 
     user_busy_html(user) {
@@ -1236,7 +1260,7 @@ export class Timeline {
             : `<div class="gantt-bar ${custom_class} ${editable}" role="button" tabindex="0" data-id="${id}" aria-label="${aria_label}" style="left: ${
                   shown.x
               }px; width: ${shown.width}px" ${shown.width ? '' : 'hidden'}>
-					${can_resize && !task.no_end && !task.bad_dates && bar.x >= 0 ? handle('start') : ''}
+					${can_resize && !this.has_no_end(task) && !this.has_bad_dates(task) && bar.x >= 0 ? handle('start') : ''}
 					${can_resize && bar.x + bar.width <= this.width ? handle('end') : ''}
 					${this.busy_bands([...(task.busy || []), ...(task.off || [])], shown.x)}
 					${
@@ -1345,9 +1369,10 @@ export class Timeline {
     /** What to know about a row besides its status, as [kind, text]. */
     notes_of(task) {
         const notes = this.late_of(task);
-        if (task.bad_dates)
+        if (this.has_bad_dates(task))
             notes.push(['warning', this.text('end_before_start')]);
-        else if (task.no_end) notes.push(['warning', this.text('no_end_date')]);
+        else if (this.has_no_end(task))
+            notes.push(['warning', this.text('no_end_date')]);
         const change = task.change;
         if (change?.added) notes.push(['added', this.text('new')]);
         else if (change) {
@@ -1472,9 +1497,9 @@ export class Timeline {
                 edge.side = side;
                 el.dataset.side = side;
                 const at_end =
-                    side === 'left' && !task.point && !task.bad_dates;
+                    side === 'left' && !task.point && !this.has_bad_dates(task);
                 const shown = this.shown(task);
-                const date = at_end ? shown.end : shown.start;
+                const date = at_end ? task_end(shown) : shown.start;
                 const when =
                     this.zoom === 'Hour'
                         ? this.format(date)
@@ -1597,7 +1622,8 @@ export class Timeline {
         const drag = this.drag;
         if (!drag || (!drag.moved && Math.abs(e.clientX - drag.x0) < 4)) return;
         drag.x = e.clientX;
-        if (!drag.moved) this.load_dragged_calendar(drag);
+        // a failed load is handled again when the bar is dropped
+        if (!drag.moved) this.load_dragged_calendar(drag)?.catch?.(() => {});
         drag.moved = true;
         this.wrapper.classList.add('dragging');
         this.move_drag();
@@ -1668,7 +1694,12 @@ export class Timeline {
                         (other) => String(other.id) === String(id),
                     ) || this.opts.find_task?.(id),
             )
-            .find((other) => other?.end && ends_after(other.end, from));
+            .find(
+                (other) =>
+                    other &&
+                    task_end(other) &&
+                    ends_after(task_end(other), from),
+            );
         if (blocker)
             notes.push([
                 'late',
@@ -1676,23 +1707,25 @@ export class Timeline {
             ]);
         const resource = this.opts.resource;
         const value = resource && task.values?.[resource];
+        const pushed = [...this.preview_of(task, start, end)].slice(1);
+        const pushed_ids = new Set(pushed.map(([id]) => id));
         const clash =
             value &&
             this.tasks.find(
                 (other) =>
                     other !== task &&
+                    !pushed_ids.has(String(other.id)) &&
                     other.start &&
                     other.values?.[resource] === value &&
                     !['done', 'stopped'].includes(other.state) &&
                     ends_after(to, other.start) &&
-                    ends_after(other.end, from),
+                    ends_after(task_end(other), from),
             );
         if (clash)
             notes.push([
                 'warning',
                 this.text('clashes_with', clash.full_name || clash.name),
             ]);
-        const pushed = [...this.preview_of(task, start, end)].slice(1);
         if (pushed.length === 1) {
             const [[id, dates]] = pushed;
             const other =
@@ -1721,7 +1754,6 @@ export class Timeline {
                     (id) => String(id) === String(task.id),
                 ) &&
                 other.start &&
-                other.end &&
                 is_before(parse(other.start), parse(end)) &&
                 moves(other.values),
         );
@@ -1764,15 +1796,19 @@ export class Timeline {
                 const pattern =
                     String(other.start).length > 10 ? DATETIME : DATE;
                 const days = diff(
-                    parse(other.end.slice(0, 10)),
+                    parse(task_end(other).slice(0, 10)),
                     parse(other.start.slice(0, 10)),
                     'days',
                 );
                 const new_start = add_days(parse(from_end), 1);
                 const new_end = add_days(new_start, days);
+                // a row with no end keeps none
+                const no_end = this.has_no_end(other);
                 dates.set(String(other.id), {
                     start: format_date(new_start, pattern),
-                    end: format_date(new_end, pattern),
+                    ...(no_end
+                        ? { no_end }
+                        : { end: format_date(new_end, pattern) }),
                     pushed: true,
                 });
                 queue.push([other, format_date(new_end, pattern)]);
@@ -1791,8 +1827,11 @@ export class Timeline {
     kept_working_days({ task, mode, delta }) {
         if (!delta || mode !== 'move' || task.point || this.opts.datetime)
             return 0;
-        if (task.bad_dates) return 0;
-        return this.working_days(task.start, task.end, this.own_off(task)) || 0;
+        if (this.has_bad_dates(task)) return 0;
+        return (
+            this.working_days(task.start, task_end(task), this.own_off(task)) ||
+            0
+        );
     }
 
     /** The holidays a moved bar passes decide its dates. Returns a promise while they load. */
@@ -1800,7 +1839,7 @@ export class Timeline {
         if (drag.mode !== 'move' || drag.task.point || this.opts.datetime)
             return null;
         const { start, end } = this.dragged_dates(drag);
-        const dates = [start, end, drag.task.start, drag.task.end].sort();
+        const dates = [start, end, drag.task.start, task_end(drag.task)].sort();
         return this.opts.load_calendar?.(dates[0], dates[3]);
     }
 
@@ -1810,7 +1849,9 @@ export class Timeline {
         let start = parse(task.start);
         // a bar that ends before it starts is drawn at its start
         let end = parse(
-            task.bad_dates && mode !== 'move' ? task.start : task.end,
+            this.has_bad_dates(task) && mode !== 'move'
+                ? task.start
+                : task_end(task),
         );
         const working = this.kept_working_days(drag);
         if (working) {
@@ -1846,8 +1887,12 @@ export class Timeline {
         const changed = {};
         if (mode !== 'end' && differs(dates.start, task.start))
             changed.start = dates.start;
-        const moves_end = mode === 'end' || (mode === 'move' && !task.no_end);
-        if (moves_end && (task.no_end || differs(dates.end, task.end)))
+        const moves_end =
+            mode === 'end' || (mode === 'move' && !this.has_no_end(task));
+        if (
+            moves_end &&
+            (this.has_no_end(task) || differs(dates.end, task_end(task)))
+        )
             changed.end = dates.end;
         return changed;
     }
@@ -1886,7 +1931,10 @@ export class Timeline {
     drop(drag, waited = false) {
         const loading = !waited && this.load_dragged_calendar(drag);
         if (loading)
-            return loading.then(() => !this.destroyed && this.drop(drag, true));
+            return loading.then(
+                () => !this.destroyed && this.drop(drag, true),
+                () => !this.destroyed && this.render_late(),
+            );
         const dates = this.changed_dates(drag);
         if (!dates.start && !dates.end) return this.render_late();
         const { start, end } = this.dragged_dates(drag);
@@ -1894,7 +1942,16 @@ export class Timeline {
             .filter(([kind]) => kind !== 'moved')
             .map(([, text]) => text)
             .join(', ');
-        this.opts.on_change(drag.task, dates, warning);
+        // the rows `moves_waiting` pushes, without the dragged one
+        const moved = new Map(
+            [...this.preview_of(drag.task, start, end)]
+                .slice(1)
+                .map(([id, { start, end }]) => [
+                    id,
+                    end ? { start, end } : { start },
+                ]),
+        );
+        this.opts.on_change(drag.task, dates, warning, moved);
     }
 
     on_capture_lost = (e) => {
@@ -1979,7 +2036,8 @@ export class Timeline {
             to: format_date(add_days(parse(date), days), DATE),
         });
         this.render({ keep_scroll: true });
-        this.scroll_to(date);
+        if (this.render_waiting) this.show_waiting = { date, where: 'start' };
+        else this.scroll_to(date);
     }
 
     task_of(el) {
@@ -2294,9 +2352,15 @@ export class Timeline {
         const y1 = from_top + (going_up ? 8 : this.row_height - 8);
         const x2 = b.x - (to.point ? 8 : 2);
         const y2 = to_top + this.row_height / 2;
-        const clash = !light && this.overlaps(from.end, to.start);
+        const clash = !light && this.overlaps(task_end(from), to.start);
+        // a row that starts left of the line goes around its bar, along the line between the rows
+        const y3 = going_up ? to_top + this.row_height : to_top;
+        const line =
+            x2 < x1 && this.overlaps(task_end(from), to.start)
+                ? `M ${x1} ${y1} V ${y3} H ${x2 - 10} V ${y2} H ${x2}`
+                : `M ${x1} ${y1} V ${y2} H ${x2}`;
         return `<g class="gantt-arrow ${clash ? 'clash' : ''} ${light ? 'light' : ''}">
-			<path d="M ${x1} ${y1} V ${y2} H ${x2}" />
+			<path d="${line}" />
 			<path d="M ${x2 - 5} ${y2 - 4} L ${x2} ${y2} L ${x2 - 5} ${y2 + 4}" />
 		</g>`;
     }
@@ -2332,12 +2396,16 @@ const DEFAULT_TOOLTIP = {
 /** A plain list of buttons at the pointer, for when the app has no menu of its own. */
 function make_default_menu({ on_close }) {
     let menu = null;
+    // the focus goes back here when the menu closes
+    let opener = null;
     const close = (reason) => {
         if (!menu) return;
         menu.remove();
         menu = null;
         document.removeEventListener('pointerdown', on_outside, true);
         document.removeEventListener('keydown', on_key, true);
+        if (!['replaced', 'destroy'].includes(reason))
+            opener?.focus?.({ preventScroll: true });
         on_close(reason);
     };
     const on_outside = (e) => {
@@ -2348,33 +2416,19 @@ function make_default_menu({ on_close }) {
     };
     return {
         open(items, x, y) {
+            if (!menu) opener = document.activeElement;
             close('replaced');
             menu = document.createElement('div');
             menu.className = 'gantt-add-menu';
             menu.setAttribute('role', 'menu');
-            Object.assign(menu.style, {
-                position: 'fixed',
-                left: x + 'px',
-                top: y + 'px',
-                zIndex: 1050,
-                padding: '4px',
-                background: '#fff',
-                border: '1px solid #ededed',
-                borderRadius: '8px',
-                boxShadow: '0 4px 12px rgba(0, 0, 0, 0.1)',
-            });
+            menu.style.left = x + 'px';
+            menu.style.top = y + 'px';
             for (const item of items) {
                 const button = document.createElement('button');
                 button.type = 'button';
+                button.className = 'gantt-add-menu-item';
                 button.setAttribute('role', 'menuitem');
                 button.textContent = item.label;
-                Object.assign(button.style, {
-                    display: 'block',
-                    padding: '4px 8px',
-                    border: 0,
-                    background: 'none',
-                    cursor: 'pointer',
-                });
                 button.addEventListener('click', () => {
                     close('select');
                     item.onclick();

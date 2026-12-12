@@ -283,7 +283,8 @@ test('pushed rows: day steps match moment in the local time zone too', () => {
         for (const other of SPECIAL_DAYS) {
             assert.equal(
                 dates.diff(dates.parse(value), dates.parse(other), 'days'),
-                moment(value).diff(moment(other), 'days'),
+                // local midnights are not 24 hours apart where the clocks change at midnight
+                moment.utc(value).diff(moment.utc(other), 'days'),
                 `${value} - ${other}`,
             );
         }
