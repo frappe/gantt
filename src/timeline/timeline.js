@@ -32,6 +32,23 @@ const UPPER_LABEL_ROOM = 130;
 // browsers can't place things right further than this; Firefox stops first, at about 17.9 million
 const MAX_WIDTH = 16000000;
 
+const MIN_DATES_ROOM = 200;
+
+// px from the side, and px for each frame, where a held bar scrolls the dates
+const EDGE_ZONE = 24;
+const EDGE_SPEED = 0.36;
+
+// px of dates an edge chip needs, as when a panel covers them
+const MIN_CHIP_ROOM = 80;
+
+// ms; longer than a browser takes for one
+const SMOOTH_SCROLL_TIME = 1500;
+
+// less than this beside a dragged bar is too narrow for its dates
+const MIN_LABEL_ROOM = 200;
+// px of a letter in the dates of a group
+const ROLLUP_LETTER = 7.5;
+
 // rows drawn above and below those on screen, so that scrolling doesn't reach their end
 const ROW_BUFFER = 10;
 
@@ -75,7 +92,7 @@ export const DEFAULT_TEXTS = {
     state_done: 'Done',
     state_done_meaning: 'Finished',
     state_stopped: 'Stopped',
-    state_stopped_meaning: 'Cancelled, stopped or on hold',
+    state_stopped_meaning: 'Cancelled or stopped',
     add_on: 'Add {0} on {1}',
     add_on_date: 'Add on {0}',
     today: '{0} · Today',
@@ -92,6 +109,8 @@ export const DEFAULT_TEXTS = {
     new: 'new',
     on_leave_more: '{0} on leave {1}, and {2} more',
     on_leave: '{0} on leave {1}',
+    on_leave_days: 'on leave {0}',
+    on_leave_today: 'on leave today',
     moved: 'moved',
     days_later: '{0}d later',
     days_earlier: '{0}d earlier',
@@ -102,9 +121,14 @@ export const DEFAULT_TEXTS = {
     rows_here: '{0} rows in these dates',
     date_to: '{0} to {1}',
     starts_before: 'starts before {0} ends',
+    started_before_end: '{0} starts before it ends',
     clashes_with: 'clashes with {0}',
+    clashes_with_more: 'clashes with {0} and {1} more',
+    clash_count: '{0} clashing',
+    ends_after: 'ends after {0} starts',
     moves_to: 'moves {0} to {1}',
     moves_rows: 'moves {0} rows',
+    day_off: '{0} is a day off',
     loading_earlier: 'Loading earlier dates…',
     loading_later: 'Loading later dates…',
     was: 'Was {0}',
@@ -145,8 +169,9 @@ function default_icon_html(name, size = 'sm') {
 
 const pad = (number) => String(number).padStart(2, '0');
 
-/** A task with no end ends on its start. */
-const task_end = (task) => task.end || task.start;
+const has_end = (task) => Boolean(task.end) && is_valid(parse(task.end));
+/** A task with no end, or one that is no date, ends on its start. */
+const task_end = (task) => (has_end(task) ? task.end : task.start);
 
 function is_known_locale(locale) {
     try {
@@ -166,6 +191,8 @@ const DEFAULTS = {
         const now = new Date();
         return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
     },
+    // else a moved bar keeps its calendar days
+    keep_working_days: true,
     format_number: (number) => String(number),
     user_name: (user) => String(user ?? ''),
 };
@@ -186,7 +213,7 @@ export class Timeline {
         for (const [key, value] of Object.entries(DEFAULTS)) {
             if (this.opts[key] == null) this.opts[key] = value;
         }
-        this.opts.go_to ||= (date) => this.scroll_to(date, 'start', 'smooth');
+        this.opts.go_to ||= (date) => this.show_date(date);
         // the browser's clock on the app's today, so a fixed today opens on that day
         this.opts.now ||= () => {
             const now = new Date();
@@ -197,6 +224,14 @@ export class Timeline {
         this.zoom = ZOOMS[this.opts.zoom] ? this.opts.zoom : DEFAULTS.zoom;
         this.selected_id = null;
         this.show_links = !!opts.show_links;
+        // nothing is drawn yet
+        this.rows = [];
+        this.tasks = [];
+        this.opts.tasks ||= [];
+        this.keep_tasks(this.opts.tasks);
+        this.drawn = new Map();
+        this.index_by_key = new Map();
+        this.index_by_id = new Map();
         this.make();
     }
 
@@ -282,9 +317,12 @@ export class Timeline {
             variant: 'outline',
             css_class: 'gantt-rows-hint',
         });
-        this.rows_hint.addEventListener('click', () =>
-            this.scroll_to_row(this.rows_hint_index, 0, 'smooth'),
-        );
+        this.rows_hint.addEventListener('click', (e) => {
+            const index = this.rows_hint_index;
+            this.scroll_to_row(index, 0, 'smooth');
+            // the button hides, and a key press needs a place to go on from
+            if (!e.detail) this.focus_row(index, ['gantt-bar', 'gantt-point']);
+        });
         this.rows_hint.hidden = true;
         this.opts.parent.classList.add('gantt-timeline-host');
         this.opts.parent.replaceChildren(
@@ -302,6 +340,14 @@ export class Timeline {
             },
             { passive: true },
         );
+        // whoever scrolls on has left the place of the last jump
+        for (const event of ['wheel', 'pointerdown', 'keydown']) {
+            this.wrapper.addEventListener(
+                event,
+                () => (this.date_waiting = this.going_to = null),
+                { passive: true },
+            );
+        }
         this.wrapper.addEventListener('click', (e) => this.on_click(e));
         this.wrapper.addEventListener('dblclick', (e) =>
             this.on_double_click(e),
@@ -310,16 +356,26 @@ export class Timeline {
         this.wrapper.addEventListener('pointerdown', (e) =>
             this.on_pointerdown(e),
         );
-        this.resize_observer = new ResizeObserver(() => {
-            this.tooltip.hide();
-            if (this.render_waiting) this.render_late();
-            else this.on_scroll();
-        });
+        this.resize_observer = new ResizeObserver(() => this.update_size());
         this.resize_observer.observe(this.wrapper);
         // the columns hide on phones, also when the window changes but the timeline does not
         this.phone_query = window.matchMedia(PHONE);
         this.on_phone_change = () => this.origin && this.render_late();
         this.phone_query.addEventListener('change', this.on_phone_change);
+    }
+
+    /** After its size or the part `get_covered_width` covers changed. */
+    update_size() {
+        this.tooltip.hide();
+        const is_drawn = this.origin && !this.is_hidden;
+        if (
+            this.render_waiting ||
+            (is_drawn &&
+                (this.view_width() > this.width ||
+                    this.fitting_columns().length !== this.columns.length))
+        )
+            this.render_late();
+        else this.on_scroll();
     }
 
     /** Removes the timeline from its parent; it can't be used after this. */
@@ -342,7 +398,8 @@ export class Timeline {
         ]) {
             el.remove();
         }
-        this.opts.parent.classList.remove('gantt-timeline-host');
+        this.opts.parent.classList.remove('gantt-timeline-host', 'has-columns');
+        this.opts.parent.style.removeProperty('--gantt-columns-width');
     }
 
     make_add_menu() {
@@ -410,6 +467,10 @@ export class Timeline {
         });
         this.wrapper.addEventListener('focusin', (e) => this.on_focusin(e));
         this.wrapper.addEventListener('focusout', () => this.hide_tooltip());
+        this.wrapper.addEventListener(
+            'keydown',
+            () => (this.is_tooltip_by_key = false),
+        );
         for (const event of ['pointerdown', 'keydown', 'scroll']) {
             this.wrapper.addEventListener(event, () => this.tooltip.hide(), {
                 passive: true,
@@ -423,7 +484,9 @@ export class Timeline {
 
     /** `keep_rows`: rows that load above the ones on screen don't push them away. */
     set_tasks(tasks, { keep_rows = false } = {}) {
-        this.opts.tasks = tasks;
+        this.opts.tasks = tasks || [];
+        // a drag goes on without a draw, and its drop reads these
+        this.keep_tasks(this.opts.tasks);
         this.render({ keep_scroll: true, keep_rows });
     }
 
@@ -442,6 +505,7 @@ export class Timeline {
         const time = this.time_at(left + offset);
         this.zoom = zoom;
         this.render();
+        if (this.go_on()) return;
         const x = shows_today ? this.today_x() : this.x_of(time);
         this.wrapper.scrollTo({ left: Math.max(0, x - offset) });
     }
@@ -461,6 +525,7 @@ export class Timeline {
         show ||= this.show_waiting;
         this.show_waiting = this.render_waiting ? show : null;
         if (this.render_waiting) return;
+        const had_tooltip = this.is_tooltip_by_key;
         this.hide_tooltip();
         const anchor = this.origin && this.time_at(this.wrapper.scrollLeft);
         const focused = this.focused_part();
@@ -476,6 +541,14 @@ export class Timeline {
         this.tasks = this.rows
             .filter((row) => row.type === 'task')
             .map((row) => row.task);
+        // also those of closed groups: a save moves them too
+        const by_id = [...this.opts.tasks, ...this.tasks].map((task) => [
+            String(task.id),
+            task,
+        ]);
+        this.keep_tasks([...new Map(by_id).values()]);
+        this.refresh_preview();
+        this.clashing = this.find_clashes();
         this.setup_rows();
         this.setup_scale();
         this.wrapper.innerHTML = `
@@ -527,7 +600,17 @@ export class Timeline {
         this.draw_scale();
         this.on_scroll();
         this.draw_arrows();
+        // a chip can't take the focus while it is hidden
+        this.update_edges();
+        this.restoring_focus = { had_tooltip };
         this.restore_focus(focused);
+        this.restoring_focus = null;
+        const waiting = this.date_waiting;
+        if (waiting && this.is_drawn(waiting.date)) {
+            // again when its rows come
+            this.set_going('smooth', waiting);
+            this.go_on();
+        } else if (keep_scroll && !show) this.go_on();
     }
 
     render_late() {
@@ -564,14 +647,14 @@ export class Timeline {
     }
 
     /** The places of the rows on screen, `last` not included; with `whole`, not those cut off. */
-    rows_on_screen(whole = false) {
+    rows_on_screen(whole = false, top = this.wrapper.scrollTop) {
         const header =
             this.wrapper.querySelector('.gantt-header')?.offsetHeight || 0;
         // until the page sets its height, the timeline is as tall as all its rows
         const height =
             Math.min(this.wrapper.clientHeight, window.innerHeight) - header;
-        const first = this.wrapper.scrollTop / this.row_height;
-        const last = (this.wrapper.scrollTop + height) / this.row_height;
+        const first = top / this.row_height;
+        const last = (top + height) / this.row_height;
         return whole
             ? { first: Math.ceil(first), last: Math.floor(last) }
             : { first: Math.floor(first), last: Math.ceil(last) };
@@ -584,7 +667,8 @@ export class Timeline {
     }
 
     /** Draws the rows near the screen, and those `also` asked for; the others are only space. */
-    draw_rows(also = []) {
+    /** `stale`: row elements to drop; not before the scroll is read, as a shorter list loses it. */
+    draw_rows(also = [], stale = []) {
         if (!this.rows.length) {
             this.edges = [];
             return;
@@ -601,6 +685,7 @@ export class Timeline {
                 [index - 1, index, index + 1].forEach((i) => wanted.add(i));
             }
         }
+        stale.forEach((el) => el.remove());
         for (const [index, { el }] of drawn) {
             if (wanted.has(index)) continue;
             el.remove();
@@ -641,7 +726,10 @@ export class Timeline {
     }
 
     edge_of(el, { type, task }) {
-        if (type !== 'task') return null;
+        if (type !== 'task') {
+            const dates = el.querySelector('.gantt-rollup-dates');
+            return dates && { dates, x: parseFloat(dates.style.left) };
+        }
         const label = el.querySelector('.gantt-label');
         return {
             el: el.querySelector('.gantt-edge'),
@@ -683,7 +771,7 @@ export class Timeline {
         const [index] =
             [...this.drawn].find(([, row]) => row.el.contains(el)) || [];
         const key = index === undefined ? null : this.row_key(this.rows[index]);
-        return { name, key, id: el.dataset.id };
+        return { name, key, index, id: el.dataset.id };
     }
 
     restore_focus(part) {
@@ -698,8 +786,12 @@ export class Timeline {
             return;
         }
         // it can be in another group now
-        const index = this.index_by_key.get(key) ?? this.index_by_id.get(id);
-        this.focus_row(index, [name, 'gantt-name']);
+        const index =
+            this.index_by_key.get(key) ??
+            this.index_by_id.get(id) ??
+            // gone: the row that took its place
+            Math.min(part.index, this.rows.length - 1);
+        this.focus_row(index, [name, 'gantt-name', 'gantt-bar', 'gantt-point']);
     }
 
     /** Focuses the first of these parts that shows: a phone has no names. */
@@ -749,7 +841,8 @@ export class Timeline {
     tasks_range(today) {
         let [from, to] = [today, today];
         for (const task of this.tasks) {
-            for (const value of [task.start, task.end]) {
+            const shown = this.shown(task);
+            for (const value of [shown.start, shown.end]) {
                 const date = value && parse(value);
                 if (!date || !is_valid(date)) continue;
                 if (is_before(date, from)) from = date;
@@ -770,6 +863,7 @@ export class Timeline {
     }
 
     is_drawn(date) {
+        if (!this.origin) return false;
         const x = this.x_of(date);
         return x >= 0 && x <= this.width;
     }
@@ -816,18 +910,47 @@ export class Timeline {
                 x: this.opts.datetime ? x : x + this.day_width / 2,
                 width: 0,
             };
-        const end = is_before(parse(task_end(task)), parse(task.start))
-            ? task.start
-            : task_end(task);
-        const right = this.opts.datetime
-            ? this.x_of(end)
-            : this.x_of(end) + this.day_width;
+        const last = parse(task_end(task));
+        const end =
+            !is_valid(last) || is_before(last, parse(task.start))
+                ? task.start
+                : task_end(task);
+        const right = this.has_whole_days(task)
+            ? this.x_of(start_of(parse(end), 'day')) + this.day_width
+            : this.x_of(end);
         return { x, width: Math.max(6, right - x) };
+    }
+
+    /** Whether its bar runs through its last day; hours show where 00:00 is. */
+    has_whole_days(task) {
+        if (!this.opts.datetime) return true;
+        if (task.whole_days != null) return Boolean(task.whole_days);
+        return this.zoom !== 'Hour' && this.has_no_times(task);
+    }
+
+    has_no_times(task) {
+        return [task.start, task.end].every(
+            (date) =>
+                date && is_same(parse(date), start_of(parse(date), 'day')),
+        );
+    }
+
+    /** The end as it is drawn: a last day without a time counts whole. */
+    busy_until(task) {
+        const end = task_end(task);
+        if (
+            !this.opts.datetime ||
+            task.point ||
+            this.has_no_end(task) ||
+            !this.has_whole_days(task)
+        )
+            return end;
+        return format_date(add_days(start_of(parse(end), 'day'), 1), DATETIME);
     }
 
     /** Whether the task has no end of its own: drags keep it without one. */
     has_no_end(task) {
-        return task.no_end ?? (!task.point && !task.end);
+        return task.no_end ?? (!task.point && !has_end(task));
     }
 
     /** Whether the end is before the start: the bar is drawn at its start. */
@@ -852,13 +975,34 @@ export class Timeline {
 
     /** The columns beside the name: { key, label, width, align, html(task) }. */
     set_columns() {
-        this.columns = this.is_phone() ? [] : this.opts.get_columns?.() || [];
+        this.all_columns = this.opts.get_columns?.() || [];
+        this.columns = this.fitting_columns();
         const width = this.columns.reduce(
             (sum, column) => sum + column.width,
             0,
         );
-        this.wrapper.classList.toggle('has-columns', this.columns.length > 0);
-        this.wrapper.style.setProperty('--gantt-columns-width', `${width}px`);
+        // on the parent: the buttons over the timeline are placed by it too
+        const { parent } = this.opts;
+        for (const el of [parent, this.wrapper])
+            el.classList.toggle('has-columns', this.columns.length > 0);
+        parent.style.setProperty('--gantt-columns-width', `${width}px`);
+    }
+
+    /** The columns that leave room for the dates, from the first one on. */
+    fitting_columns() {
+        if (this.is_phone()) return [];
+        const style = getComputedStyle(this.wrapper);
+        const title_width =
+            parseFloat(style.getPropertyValue('--gantt-title-width')) || 240;
+        let room =
+            this.wrapper.clientWidth -
+            (this.opts.get_covered_width?.() || 0) -
+            title_width -
+            MIN_DATES_ROOM;
+        const end = this.all_columns.findIndex(
+            ({ width }) => (room -= width) < 0,
+        );
+        return end === -1 ? this.all_columns : this.all_columns.slice(0, end);
     }
 
     columns_head_html() {
@@ -874,14 +1018,16 @@ export class Timeline {
 
     cells_html(task) {
         if (!this.columns.length) return '';
-        const cells = this.columns.map(
-            (column) =>
-                `<span class="gantt-cell ${esc(column.align || '')}" style="width: ${column.width}px">${
-                    column.html(task) ||
-                    `<span class="gantt-cell-empty">–</span>`
-                }</span>`,
-        );
-        return cells.join('') + `<span class="gantt-cell-end"></span>`;
+        return this.columns
+            .map((column) => {
+                const html = column.html(task);
+                const text =
+                    html || html === 0
+                        ? html
+                        : `<span class="gantt-cell-empty">–</span>`;
+                return `<span class="gantt-cell ${esc(column.align || '')}" style="width: ${column.width}px">${text}</span>`;
+            })
+            .join('');
     }
 
     header_html() {
@@ -898,7 +1044,8 @@ export class Timeline {
     draw_scale() {
         const left = Math.floor(this.wrapper.scrollLeft / this.day_width);
         const count = Math.ceil(this.view_width() / this.day_width);
-        const right = Math.min(this.days, left + count);
+        // and the day that is only partly on screen
+        const right = Math.min(this.days, left + count + 1);
         if (
             this.drawn_days &&
             left >= this.drawn_days.first &&
@@ -930,9 +1077,11 @@ export class Timeline {
                 (unit) =>
                     `<div class="gantt-upper" data-x="${unit.x}" data-width="${
                         unit.width
-                    }" style="left: ${unit.x}px; max-width: ${unit.width}px">${
-                        unit.today ? this.text('today', unit.label) : unit.label
-                    }</div>`,
+                    }" style="left: ${unit.x}px; max-width: ${unit.width}px">${esc(
+                        unit.today
+                            ? this.text('today', unit.label)
+                            : unit.label,
+                    )}</div>`,
             )
             .join('');
         const lower_html = lower
@@ -1102,14 +1251,20 @@ export class Timeline {
     /** The day itself, or the next working one, going back when `step` is -1. */
     working_day(day, step = 1, own = null) {
         let working = parse(day);
-        while (this.is_off(working, own)) working = add_days(working, step);
-        return this.date_string(working);
+        for (let i = 0; i < MAX_COUNTED_DAYS; i++) {
+            if (!this.is_off(working, own)) return this.date_string(working);
+            working = add_days(working, step);
+        }
+        return this.date_string(day);
     }
 
     /** The day `count` working days on from `start`, which is one. */
     add_working_days(start, count, own = null) {
         let day = parse(start);
-        for (let left = count - 1; left > 0; ) {
+        let left = count - 1;
+        for (let i = 0; left > 0; i++) {
+            if (i > MAX_COUNTED_DAYS)
+                return this.date_string(add_days(parse(start), count - 1));
             day = add_days(day, 1);
             if (!this.is_off(day, own)) left--;
         }
@@ -1155,6 +1310,7 @@ export class Timeline {
     }
 
     group_row_html(row) {
+        const span = row.span && this.shown_span(row.span);
         return `
 			<div class="gantt-row gantt-group-row" data-row-group="${esc(row.key)}">
 				<button type="button" class="gantt-name gantt-group" data-group="${esc(row.key)}" aria-expanded="${
@@ -1162,48 +1318,151 @@ export class Timeline {
                 }">
 					${this.icon_html(row.open ? 'chevron-down' : 'chevron-right', 'sm')}
 					<span class="gantt-group-label">${row.label_html}</span>
-					<span class="gantt-group-count">${this.group_count(row)}</span>
+					<span class="gantt-group-count">${this.group_count(row)}${this.note_list_html(
+                        span?.notes || [],
+                    )}${this.away_html(row.user)}</span>
 				</button>
-				<div class="gantt-lane" style="width: ${this.width}px">${this.rollup_html(row)}${
+				<div class="gantt-lane" style="width: ${this.width}px">${
+                    // its dates are readable over leave
                     row.user ? this.user_busy_html(row.user) : ''
-                }</div>
+                }${this.rollup_html(span, row.user)}</div>
 			</div>`;
     }
 
+    /** The group's bar with its rows at the dates they would move to, and its free time. */
+    shown_span(span) {
+        const notes_for = (tasks) => [
+            ...((typeof span.notes === 'function'
+                ? span.notes(tasks)
+                : span.notes) || []),
+        ];
+        if (!span.tasks) return { ...span, notes: notes_for([]) };
+        const tasks = span.tasks.map((task) => this.shown(task));
+        // a stopped row does not take the time
+        const takes_time = (task) => !span.gaps || task.state !== 'stopped';
+        const rows = tasks
+            .filter(
+                (task) =>
+                    task.start && !this.has_bad_dates(task) && takes_time(task),
+            )
+            .map((task) => ({
+                start: task.start,
+                end: task_end(task),
+                whole_days: this.has_whole_days(task),
+                state: task.state,
+            }))
+            .filter(({ start, end }) => !is_before(parse(end), parse(start)))
+            .sort((a, b) => parse(a.start) - parse(b.start));
+        const notes = notes_for(tasks);
+        if (!rows.length) return { ...span, notes };
+        // a row without a state says nothing
+        const rank = (state) =>
+            STATES.includes(state) ? STATES.indexOf(state) : STATES.length;
+        const ends_before = (a, b) =>
+            is_before(parse(this.busy_until(a)), parse(this.busy_until(b)));
+        const parts = [];
+        let last = null;
+        for (const row of rows) {
+            if (
+                !last ||
+                (span.gaps && !this.overlaps(this.busy_until(last), row.start))
+            )
+                parts.push((last = { ...row }));
+            if (ends_before(last, row))
+                Object.assign(last, {
+                    end: row.end,
+                    whole_days: row.whole_days,
+                });
+            if (rank(row.state) < rank(last.state)) last.state = row.state;
+        }
+        const { end, whole_days } = parts.reduce((last, part) =>
+            ends_before(last, part) ? part : last,
+        );
+        const clashing = span.tasks.filter((task) =>
+            this.clashing.has(String(task.id)),
+        ).length;
+        if (clashing)
+            notes.push(['warning', this.text('clash_count', clashing)]);
+        return {
+            start: rows[0].start,
+            end,
+            whole_days,
+            state: span.state,
+            parts,
+            notes,
+        };
+    }
+
     /** One thin bar for the loaded rows of a group, with their dates. */
-    rollup_html({ span }) {
+    rollup_html(span, user) {
         if (!span) return '';
+        const is_one_day = !is_before(
+            parse(span.start),
+            parse(span.end),
+            'day',
+        );
+        const dates = esc(
+            is_one_day
+                ? this.format_range(span.start, span.end, false)
+                : this.format_days(span.start, span.end),
+        );
         const bar = this.bar_of({ ...span, point: false });
-        const shown = this.clip(bar);
-        if (!shown.width) return '';
-        const dates = esc(this.format_range(span.start, span.end, false));
-        const state = span.state ? `state-${esc(span.state)}` : '';
-        return `<div class="gantt-rollup ${state}" style="left: ${shown.x}px; width: ${
-            shown.width
-        }px"></div><span class="gantt-rollup-dates" style="left: ${
-            bar.x + bar.width + 8
-        }px">${dates}</span>`;
+        const bars = (span.parts || [span]).map((part) => {
+            const { x, width } = this.clip(
+                this.bar_of({ ...part, point: false }),
+            );
+            const of_part = part.state || span.state;
+            const state = of_part ? `state-${esc(of_part)}` : '';
+            return width
+                ? `<div class="gantt-rollup ${state}" style="left: ${x}px; width: ${width}px" data-tooltip="${dates}"></div>`
+                : '';
+        });
+        const x = bar.x + bar.width + 8;
+        const end = x + dates.length * ROLLUP_LETTER;
+        // over or after a leave they would read as its dates
+        const hits_leave = this.busy_ranges(user).some((range) => {
+            const from = this.x_of(range.from);
+            const days = diff(parse(range.to), parse(range.from), 'days') + 1;
+            return from < end && from + days * this.day_width > x - 16;
+        });
+        if (hits_leave) return bars.join('');
+        return `${bars.join('')}<span class="gantt-rollup-dates" style="left: ${x}px">${dates}</span>`;
     }
 
     /** With rows in other dates, also how many there are in all. */
     group_count({ count, total }) {
         if (count == null) return '';
-        const [shown, all] = [count, total].map((number) =>
-            this.opts.format_number(number),
-        );
+        const shown = this.opts.format_number(count);
         return total == null || count === total
             ? shown
-            : this.text('count_of', shown, all);
+            : this.text('count_of', shown, this.opts.format_number(total));
+    }
+
+    /** For phones, where the group's name covers the leave of today. */
+    away_html(user) {
+        const today = this.opts.today();
+        return this.busy_ranges(user).some(
+            ({ from, to }) => from <= today && to >= today,
+        )
+            ? `<span class="gantt-away">${this.note_list_html([
+                  ['warning', this.text('on_leave_today')],
+              ])}</span>`
+            : '';
+    }
+
+    /** The leave of a group's user. */
+    busy_ranges(user) {
+        return this.opts.get_calendar?.()?.busy?.[user] || [];
     }
 
     user_busy_html(user) {
-        const ranges = this.opts.get_calendar?.()?.busy?.[user] || [];
-        return ranges
+        return this.busy_ranges(user)
             .map((range) => {
                 const label = this.text('on_leave_band', range.label || '');
+                const dates = this.format_days(range.from, range.to);
                 return `<div class="gantt-busy-band" style="${this.days_style(
                     range,
-                )}" data-tooltip="${esc(label)}"><span class="ellipsis">${esc(
+                )}" data-tooltip="${esc(`${label} · ${dates}`)}"><span class="ellipsis">${esc(
                     label,
                 )}</span></div>`;
             })
@@ -1229,9 +1488,9 @@ export class Timeline {
     /** `group` is the key of the group the row is in; "" for the group of no value. */
     row_html(task, group = null) {
         const preview = this.preview?.get(String(task.id));
-        const bar = this.bar_of(
-            preview && !preview.pushed ? { ...task, ...preview } : task,
-        );
+        const saved = task;
+        if (!preview?.pushed) task = this.shown(task);
+        const bar = this.bar_of(task);
         const shown = this.clip(bar);
         const id = esc(String(task.id));
         const title = esc(task.name);
@@ -1240,7 +1499,8 @@ export class Timeline {
             this.format_range(task.start, task.end, task.point),
             task.status,
             task.progress ? `${Math.round(task.progress)}%` : '',
-            ...this.notes_of(task).map(([, text]) => text),
+            ...this.notes_of(this.shown(task)).map(([, text]) => text),
+            ...this.clash_notes(task).map(([, text]) => text),
         ];
         const aria_label = esc(spoken.filter(Boolean).join(', '));
         const { done } = task;
@@ -1252,8 +1512,8 @@ export class Timeline {
         const custom_class = esc(
             [
                 task.custom_class,
-                task.tone && `tone-${task.tone}`,
-                task.state && `state-${task.state}`,
+                ...this.state_classes(task),
+                preview?.pushed && 'leaving',
             ]
                 .filter(Boolean)
                 .join(' '),
@@ -1290,7 +1550,7 @@ export class Timeline {
                             : ''
                     }
 				</div>`;
-        const label_x = this.label_x(task, bar);
+        const label_x = this.label_x(task, this.bar_of(this.shown(task)));
         return `
 			<div class="gantt-row ${group === null ? '' : 'in-group'} ${
                 String(task.id) === this.selected_id ? 'selected' : ''
@@ -1298,48 +1558,57 @@ export class Timeline {
 				${name}
 				<div class="gantt-lane" style="width: ${this.width}px">
 					${this.ghost_html(task)}
-					${this.preview_html(task, preview)}
+					${this.preview_html(saved, preview)}
 					${marker}
 					<span class="gantt-label ${muted}" style="left: ${label_x}px">${
-                        task.state === 'stopped' ? `<s>${title}</s>` : title
+                        task.state === 'stopped'
+                            ? `<s><bdi>${title}</bdi></s>`
+                            : `<bdi>${title}</bdi>`
                     }${this.notes_html(task)}</span>
 					<button type="button" class="gantt-edge" data-id="${id}" hidden></button>
 				</div>
 			</div>`;
     }
 
-    /** Where the bar was at the compared date, as a dashed box. */
-    ghost_html(task) {
-        const was = task.change?.was;
-        if (!was?.start || task.point) return '';
-        const bar = this.clip(
-            this.bar_of({
-                ...task,
-                start: was.start,
-                end: was.end || was.start,
-            }),
+    state_classes({ tone, state }) {
+        return [tone && `tone-${tone}`, state && `state-${state}`].filter(
+            Boolean,
         );
-        if (!bar.width) return '';
-        return `<div class="gantt-ghost" style="left: ${bar.x}px; width: ${bar.width}px"></div>`;
     }
 
-    /** A dashed box where a pushed row would go, or where an edited row was. */
+    /** Where the bar was at the compared date, dashed. */
+    ghost_html(task) {
+        const was = task.change?.was;
+        if (!was?.start) return '';
+        return this.dashed_html({
+            ...task,
+            start: was.start,
+            end: was.end || was.start,
+        });
+    }
+
+    dashed_html(task, kind = '') {
+        const bar = this.bar_of(task);
+        if (task.point)
+            return `<div class="gantt-ghost-point ${kind}" style="left: ${bar.x}px"></div>`;
+        const { x, width } = this.clip(bar);
+        if (!width) return '';
+        return `<div class="gantt-ghost ${kind}" style="left: ${x}px; width: ${width}px"></div>`;
+    }
+
+    /** Dashed, where a pushed row would go, or where an edited row was. */
     preview_html(task, preview) {
-        if (!preview || task.point) return '';
-        const dates = preview.pushed ? preview : task;
-        const bar = this.clip(
-            this.bar_of({ ...task, start: dates.start, end: dates.end }),
-        );
-        if (!bar.width) return '';
-        const kind = preview.pushed ? 'pushed' : '';
-        return `<div class="gantt-ghost ${kind}" style="left: ${bar.x}px; width: ${bar.width}px"></div>`;
+        if (!preview) return '';
+        return preview.pushed
+            ? this.dashed_html(this.shown(task), 'pushed')
+            : this.dashed_html(task);
     }
 
     note_list_html(notes) {
         return notes
             .map(
                 ([kind, text]) =>
-                    `<span class="gantt-note ${kind}"> · ${esc(text)}</span>`,
+                    `<span class="gantt-note ${kind}"> · <bdi>${esc(text)}</bdi></span>`,
             )
             .join('');
     }
@@ -1362,18 +1631,171 @@ export class Timeline {
     }
 
     late_html(task) {
-        return this.note_list_html(this.late_of(task));
+        return this.note_list_html([
+            ...this.late_of(task),
+            ...this.late_status(task),
+        ]);
+    }
+
+    /** What happens with a late row, for where its status does not show. */
+    late_status(task) {
+        return task.state === 'late' && task.late_status
+            ? [['', task.late_status]]
+            : [];
+    }
+
+    /** What is wrong with a row's dates as they are, as [kind, text]. */
+    clash_notes(task) {
+        // a row that a move pushes is judged where it goes
+        task = this.shown(task);
+        if (['done', 'stopped'].includes(task.state) || !task.start) return [];
+        const notes = this.order_notes(task);
+        if (this.clashing.has(String(task.id)))
+            notes.push(
+                ...this.clashes_of(
+                    task,
+                    task.start,
+                    task_end(task),
+                    [],
+                    this.hidden_tasks,
+                ),
+            );
+        return notes;
+    }
+
+    /** That a row starts before one it waits for ends, or ends after one that waits for it starts. */
+    order_notes(task) {
+        if (['done', 'stopped'].includes(task.state) || !task.start) return [];
+        const name = (other) => other.full_name || other.name;
+        const notes = [];
+        const blocker = this.early_blocker(task);
+        if (blocker)
+            notes.push(['warning', this.text('starts_before', name(blocker))]);
+        const early = (this.waiting_rows.get(String(task.id)) || [])
+            .map((other) => this.shown(other))
+            .find(
+                (other) =>
+                    !['done', 'stopped'].includes(other.state) &&
+                    other.start &&
+                    String(this.early_blocker(other)?.id) === String(task.id),
+            );
+        if (early)
+            notes.push([
+                'warning',
+                this.text('started_before_end', name(early)),
+            ]);
+        return notes;
+    }
+
+    /** The row it starts too early for, unless that is late: then its name shows already. */
+    early_blocker(task) {
+        return this.blocker_of(task, task.start, task.waits_for_late?.id);
+    }
+
+    /** The row it waits for that ends after this start; `without` is the ID of one to skip. */
+    blocker_of(task, start, without) {
+        const day = (date) =>
+            String(date).slice(0, this.opts.datetime ? 16 : 10);
+        for (const id of task.depends_on || []) {
+            if ([task.id, without].map(String).includes(String(id))) continue;
+            const found = this.find_task(id);
+            const other = found && this.shown(found);
+            if (!other || !task_end(other)) continue;
+            if (['done', 'stopped'].includes(other.state)) continue;
+            if (this.overlaps(day(task_end(other)), day(start))) return other;
+        }
+        return null;
+    }
+
+    keep_tasks(tasks) {
+        this.all_tasks = tasks;
+        this.tasks_by_id = new Map(
+            tasks.map((task) => [String(task.id), task]),
+        );
+        this.hidden_tasks = (this.opts.hidden_tasks?.() || []).filter(
+            (task) => !this.tasks_by_id.has(String(task.id)),
+        );
+        // by the ID of the one they wait for
+        this.waiting_rows = new Map();
+        for (const task of [...tasks, ...this.hidden_tasks]) {
+            for (const id of task.depends_on || []) {
+                const key = String(id);
+                if (!this.waiting_rows.has(key)) this.waiting_rows.set(key, []);
+                this.waiting_rows.get(key).push(task);
+            }
+        }
+    }
+
+    find_task(id) {
+        return (
+            this.tasks_by_id.get(String(id)) ||
+            this.hidden_tasks.find((task) => String(task.id) === String(id)) ||
+            this.opts.find_task?.(id) ||
+            null
+        );
+    }
+
+    /** The IDs of the rows that overlap another one with the same resource, or break the order. */
+    find_clashes() {
+        const clashing = new Set();
+        const tasks = [...this.all_tasks, ...this.hidden_tasks].map((task) =>
+            this.shown(task),
+        );
+        for (const task of tasks) {
+            if (!task.depends_on?.length || !task.start) continue;
+            if (['done', 'stopped'].includes(task.state)) continue;
+            const blocker = this.early_blocker(task);
+            if (!blocker) continue;
+            clashing.add(String(blocker.id)).add(String(task.id));
+        }
+        const { resource } = this.opts;
+        if (!resource) return clashing;
+        const day = (date) =>
+            String(date).slice(0, this.opts.datetime ? 16 : 10);
+        const latest = new Map();
+        const rows = tasks
+            .filter(
+                (task) =>
+                    task.start &&
+                    task.values?.[resource] &&
+                    !['done', 'stopped'].includes(task.state) &&
+                    !this.has_bad_dates(task),
+            )
+            .sort((a, b) => parse(a.start) - parse(b.start));
+        for (const task of rows) {
+            const value = task.values[resource];
+            const before = latest.get(value);
+            if (
+                before &&
+                this.overlaps(day(this.busy_until(before)), day(task.start)) &&
+                this.overlaps(day(this.busy_until(task)), day(before.start))
+            ) {
+                clashing.add(String(before.id)).add(String(task.id));
+            }
+            if (
+                !before ||
+                is_before(
+                    parse(this.busy_until(before)),
+                    parse(this.busy_until(task)),
+                )
+            )
+                latest.set(value, task);
+        }
+        return clashing;
     }
 
     notes_html(task) {
-        const notes = this.notes_of(task);
+        // as a move would leave it, also for a row it pushes
+        const shown = this.shown(task);
+        const notes = [...this.notes_of(shown), ...this.clash_notes(task)];
+        notes.splice(this.late_of(shown).length, 0, ...this.late_status(shown));
         if (task.stopped) notes.unshift(['', task.stopped]);
         return this.note_list_html(notes);
     }
 
     /** The first word of a user's name. */
     first_name(user) {
-        return this.opts.user_name(user).split(' ')[0];
+        return String(this.opts.user_name(user) ?? user).split(' ')[0];
     }
 
     /** What to know about a row besides its status, as [kind, text]. */
@@ -1383,6 +1805,7 @@ export class Timeline {
             notes.push(['warning', this.text('end_before_start')]);
         else if (this.has_no_end(task))
             notes.push(['warning', this.text('no_end_date')]);
+        notes.push(...(task.notes || []));
         const change = task.change;
         if (change?.added) notes.push(['added', this.text('new')]);
         else if (change) {
@@ -1402,6 +1825,14 @@ export class Timeline {
                     ? this.text('on_leave_more', who, days, more)
                     : this.text('on_leave', who, days),
             ]);
+        }
+        // leave of the row's own person
+        for (const { from, to, label } of task.off || []) {
+            if (label)
+                notes.push([
+                    'warning',
+                    this.text('on_leave_days', this.format_days(from, to)),
+                ]);
         }
         return notes;
     }
@@ -1432,6 +1863,13 @@ export class Timeline {
         );
     }
 
+    /** Where on the screen the dates that show start and end. */
+    dates_box() {
+        const { right } = this.wrapper.getBoundingClientRect();
+        const end = right - (this.opts.get_covered_width?.() || 0);
+        return { start: end - this.view_width(), end };
+    }
+
     on_scroll() {
         if (this.scroll_frame) return;
         this.scroll_frame = requestAnimationFrame(() => {
@@ -1443,9 +1881,9 @@ export class Timeline {
             for (const el of this.upper_labels) {
                 const x = Number(el.dataset.x);
                 const width = Number(el.dataset.width);
+                const room = Math.max(UPPER_LABEL_ROOM, el.offsetWidth);
                 el.style.left =
-                    Math.max(x, Math.min(left, x + width - UPPER_LABEL_ROOM)) +
-                    'px';
+                    Math.max(x, Math.min(left, x + width - room)) + 'px';
             }
             this.update_edges();
             const { last } = this.rows_on_screen();
@@ -1488,8 +1926,14 @@ export class Timeline {
     update_edges() {
         const left = this.wrapper.scrollLeft;
         const right = left + this.view_width();
+        const has_room = right - left >= MIN_CHIP_ROOM;
         for (const edge of this.edges) {
-            const { el, label, task, bar } = edge;
+            const { el, label, task, bar, dates } = edge;
+            // a cut part of a group's dates would read as another time
+            if (dates) {
+                dates.hidden = edge.x < left;
+                continue;
+            }
             if (this.drag?.task === task) continue;
             const side =
                 bar.x + bar.width < left + 4
@@ -1497,7 +1941,11 @@ export class Timeline {
                     : bar.x > right - (this.is_phone() ? 60 : 4)
                       ? 'right'
                       : null;
-            el.hidden = !side;
+            if (!side && el === document.activeElement)
+                el.closest('.gantt-row')
+                    .querySelector('.gantt-bar, .gantt-point')
+                    .focus({ preventScroll: true });
+            el.hidden = !side || !has_room;
             label.hidden = !!side;
             if (!side) {
                 this.place_label(edge, left, right);
@@ -1518,10 +1966,12 @@ export class Timeline {
                 const name = this.is_phone()
                     ? `<span class="ellipsis">${esc(task.name)}</span> · `
                     : '';
-                const text = name + esc(when) + this.late_html(task);
+                const text = name + esc(when) + this.late_html(shown);
                 el.innerHTML = side === 'left' ? `‹ ${text}` : `${text} ›`;
             }
             el.style.left = (side === 'left' ? left + 6 : right - 6) + 'px';
+            // not over the names
+            el.style.maxWidth = right - left - 24 + 'px';
         }
     }
 
@@ -1533,10 +1983,13 @@ export class Timeline {
         const room = Math.min(bar.x + bar.width, right) - from;
         // a phone has no name column, so even a short visible part carries the name
         const fits = room >= (this.is_phone() ? 60 : 140);
-        const inside = fits && bar.x + bar.width > right - 160;
+        const after = right - bar.x - bar.width;
+        const inside = fits && after < 160 && after < room;
         label.classList.toggle('inside', inside);
-        label.style.left = (inside ? from + 8 : edge.label_x) + 'px';
-        if (inside) label.style.maxWidth = room - 16 + 'px';
+        // after the check mark of a done row
+        const start = Math.max(from + 8, bar.x + (task.done ? 22 : 8));
+        label.style.left = (inside ? start : edge.label_x) + 'px';
+        if (inside) label.style.maxWidth = from + room - start - 8 + 'px';
         else label.style.removeProperty('max-width');
     }
 
@@ -1547,7 +2000,7 @@ export class Timeline {
     format(value) {
         const date = parse(value);
         if (!is_valid(date)) return '';
-        const options = this.opts.datetime ? { ...DAY, ...TIME } : DAY;
+        const options = this.date_options(date);
         return this.formatter(this.with_year(options, date)).format(date);
     }
 
@@ -1561,8 +2014,16 @@ export class Timeline {
         return this.format_between(
             start,
             end,
-            this.opts.datetime ? { ...DAY, ...TIME } : DAY,
+            this.date_options(parse(start), parse(end)),
         );
+    }
+
+    /** Dates all at midnight are days someone picked: their 00:00 says nothing, except on hours. */
+    date_options(...dates) {
+        const has_times =
+            this.zoom === 'Hour' ||
+            dates.some((date) => +date !== +start_of(date, 'day'));
+        return this.opts.datetime && has_times ? { ...DAY, ...TIME } : DAY;
     }
 
     format_between(start, end, options) {
@@ -1607,9 +2068,15 @@ export class Timeline {
         if (locked) this.watch_locked_drag(e, this.task_of(locked));
         if (!el) return;
         const task = this.task_of(el);
+        const is_held =
+            this.held_preview &&
+            String(this.held_preview[0].id) === String(task.id);
         this.drag = {
             el,
             task,
+            // from the dates it shows, also when they are not saved
+            from: is_held ? this.edited : task,
+            is_held,
             pointer_id: e.pointerId,
             mode: e.target.closest('.gantt-handle')?.dataset.mode || 'move',
             x0: e.clientX,
@@ -1618,6 +2085,7 @@ export class Timeline {
             delta: 0,
             moved: false,
             label: el.parentElement.querySelector('.gantt-label'),
+            is_own: !this.opts.tasks.includes(task),
         };
         el.setPointerCapture(e.pointerId);
         el.addEventListener('pointermove', this.on_pointermove);
@@ -1632,12 +2100,78 @@ export class Timeline {
         const drag = this.drag;
         if (!drag || (!drag.moved && Math.abs(e.clientX - drag.x0) < 4)) return;
         drag.x = e.clientX;
-        // a failed load is handled again when the bar is dropped
-        if (!drag.moved) this.load_dragged_calendar(drag)?.catch?.(() => {});
         drag.moved = true;
         this.wrapper.classList.add('dragging');
         this.move_drag();
+        if (!this.edge_frame) this.scroll_at_edge();
     };
+
+    /** Scrolls on while a bar is held at the side it was dragged to. */
+    scroll_at_edge = (now) => {
+        const { drag } = this;
+        this.edge_frame = null;
+        if (!drag?.moved) return;
+        const { start, end } = this.dates_box();
+        const in_zone = drag.x > end - EDGE_ZONE || drag.x < start + EDGE_ZONE;
+        if (!in_zone) drag.left_edge = true;
+        // a bar taken at the side does not run away: the pointer has to pass the side itself
+        const pressed_there =
+            drag.x0 > end - EDGE_ZONE || drag.x0 < start + EDGE_ZONE;
+        const zone = pressed_there && !drag.left_edge ? 0 : EDGE_ZONE;
+        const right = drag.x > drag.x0 ? drag.x - (end - zone) : 0;
+        const left = drag.x < drag.x0 ? start + zone - drag.x : 0;
+        const depth = Math.max(right, left);
+        const way = right > 0 ? 1 : -1;
+        if (depth <= 0 || this.is_shortest(drag, way)) {
+            drag.edge_since = null;
+            return;
+        }
+        drag.edge_since ||= now;
+        const time = now && drag.edge_time ? now - drag.edge_time : 0;
+        drag.edge_time = now;
+        // slow at first, so that a bar held for a moment stays near
+        const speed =
+            EDGE_SPEED * Math.min(1, (now - drag.edge_since) / 1000 || 0);
+        // whole pixels: a part of one is lost
+        drag.edge_rest = (drag.edge_rest || 0) + Math.min(time, 50) * speed;
+        const step = Math.floor(drag.edge_rest);
+        drag.edge_rest -= step;
+        if (step) {
+            this.wrapper.scrollLeft += way * step;
+            this.move_drag();
+        }
+        this.edge_frame = requestAnimationFrame(this.scroll_at_edge);
+    };
+
+    /** Whether a resize this way can't make the bar shorter. */
+    is_shortest(drag, way) {
+        if (drag.mode === 'move' || way !== (drag.mode === 'end' ? -1 : 1))
+            return false;
+        const { start, end } = this.dragged_dates(drag);
+        const shortest = this.shortest(drag.from);
+        return diff(parse(end), parse(start), 'minutes') <= shortest;
+    }
+
+    /** The minutes a resize leaves at least; whole days have their last day besides. */
+    shortest(task) {
+        return this.has_whole_days(task) ? 0 : 30;
+    }
+
+    /** Days off that load while a bar is held can change its dates. */
+    load_days_passed(drag) {
+        // one request at a time, as a held bar passes many days
+        if (drag.is_loading || drag.loaded_for === drag.delta) return;
+        drag.loaded_for = drag.delta;
+        const loading = this.load_dragged_calendar(drag);
+        if (!loading?.then) return;
+        drag.is_loading = true;
+        const go_on = () => {
+            drag.is_loading = false;
+            if (this.drag === drag) this.move_drag();
+        };
+        // a failed load is handled again when the bar is dropped
+        loading.then(go_on, go_on);
+    }
 
     /** Draws the bar where the pointer is: the pointer or the timeline under it moved. */
     move_drag() {
@@ -1646,6 +2180,13 @@ export class Timeline {
         const step_width =
             (this.day_width * this.step_minutes) / MINUTES_PER_DAY;
         drag.delta = Math.round(moved / step_width) * this.step_minutes;
+        this.load_days_passed(drag);
+        // a held preview shows the saved dates already
+        if (!drag.ghost && !drag.is_held) {
+            drag.ghost = document.createElement('div');
+            drag.ghost.innerHTML = this.dashed_html(drag.task);
+            drag.el.before(drag.ghost);
+        }
         const { start, end } = this.dragged_dates(drag);
         const bar = this.bar_of({ ...drag.task, start, end });
         const shown = drag.task.point ? bar : this.clip(bar);
@@ -1653,19 +2194,47 @@ export class Timeline {
         if (!drag.task.point) drag.el.style.width = shown.width + 'px';
         drag.label.hidden = false;
         drag.label.classList.add('dragged');
+        drag.label.classList.remove('inside');
         drag.label.style.left = this.label_x(drag.task, bar) + 'px';
         const dates = this.format_range(start, end, drag.task.point);
-        drag.notes = this.check_move(drag.task, start, end);
+        const at = this.at(drag.task, start, end);
+        drag.el.classList.remove(
+            ...this.state_classes(drag.shown || drag.from),
+        );
+        drag.el.classList.add(...this.state_classes(at));
+        drag.shown = at;
+        // the days off stay on their dates
+        for (const el of drag.el.querySelectorAll('.gantt-busy')) el.remove();
+        if (!drag.task.point)
+            drag.el.insertAdjacentHTML(
+                'beforeend',
+                this.busy_bands(
+                    [...(at.busy || []), ...(at.off || [])],
+                    shown.x,
+                ),
+            );
+        if (drag.mode === 'end') at.no_end = false;
+        drag.notes = [
+            ...this.check_move(drag.task, start, end),
+            ...this.notes_of({ ...at, change: null }),
+        ];
         drag.label.innerHTML =
-            esc(`${drag.task.name} · ${dates}`) +
+            `<bdi>${esc(drag.task.name)}</bdi> · <bdi>${esc(dates)}</bdi>` +
             this.note_list_html(
                 drag.notes.map(([kind, text]) => [
                     kind === 'moved' ? 'warning' : kind,
                     text,
                 ]),
             );
-        this.set_preview(drag.task, start, end);
+        this.draw_preview(drag.task, start, end);
         this.keep_label_on_screen(drag.label, bar);
+        // a note of two lines in the last row
+        drag.label.style.marginTop = '';
+        const below =
+            drag.label.getBoundingClientRect().bottom -
+            this.wrapper.getBoundingClientRect().top -
+            this.wrapper.clientHeight;
+        if (below > 0) drag.label.style.marginTop = -below + 'px';
     }
 
     /** Puts a label that would run past the right edge before its bar, and inside the view. */
@@ -1679,6 +2248,9 @@ export class Timeline {
         const before = bar.x - 8 - left;
         if (before >= width)
             return (label.style.left = bar.x - width - 8 + 'px');
+        // no side has room to read it: over the bar
+        if (Math.max(before, right - x) < MIN_LABEL_ROOM)
+            return (label.style.left = left + 'px');
         // over its own bar it hides where the bar is: cut short on the side with more room
         if (before > right - x) {
             label.style.left = left + 'px';
@@ -1688,8 +2260,110 @@ export class Timeline {
         }
     }
 
+    /** A warning when other rows hold the same `resource` in these dates. */
+    clashes_of(
+        task,
+        start,
+        end,
+        without = [],
+        others = this.opts.other_tasks?.(task) || [],
+    ) {
+        const { resource } = this.opts;
+        const value = resource && task.values?.[resource];
+        if (!value) return [];
+        const digits = this.opts.datetime ? 16 : 10;
+        const day = (date) => String(date).slice(0, digits);
+        const skip = new Set([String(task.id), ...without]);
+        const until = this.busy_until({
+            start,
+            end,
+            point: task.point,
+            whole_days: task.whole_days,
+            no_end: this.has_no_end(task),
+        });
+        const clashes = [];
+        for (const row of [
+            ...this.all_tasks,
+            ...this.hidden_tasks,
+            ...others,
+        ]) {
+            const id = String(row.id);
+            if (skip.has(id)) continue;
+            skip.add(id);
+            if (row.values?.[resource] !== value) continue;
+            const other = this.shown(row);
+            if (
+                other.start &&
+                !this.has_bad_dates(other) &&
+                !['done', 'stopped'].includes(other.state) &&
+                this.overlaps(day(until), day(other.start)) &&
+                this.overlaps(day(this.busy_until(other)), day(start))
+            )
+                clashes.push(other);
+        }
+        if (!clashes.length) return [];
+        const name = clashes[0].full_name || clashes[0].name;
+        return [
+            [
+                'warning',
+                clashes.length > 1
+                    ? this.text('clashes_with_more', name, clashes.length - 1)
+                    : this.text('clashes_with', name),
+            ],
+        ];
+    }
+
     /** Warnings for a move to these dates, as [kind, text]; the move still saves. */
     check_move(task, start, end) {
+        return this.without_preview(() => this.move_notes(task, start, end));
+    }
+
+    /** With every row at its saved dates. */
+    without_preview(get) {
+        const { preview } = this;
+        this.preview = null;
+        try {
+            return get();
+        } finally {
+            this.preview = preview;
+        }
+    }
+
+    /** The first of its new dates that is a day off, unless it runs over those, as a leave does. */
+    new_day_off(task, start, end) {
+        if (!this.opts.keep_working_days) return null;
+        const days = (from, to) => [
+            from && format_date(parse(from), DATE),
+            to && this.last_day(task, from, to),
+        ];
+        const saved = days(task.start, task_end(task));
+        const own = this.own_off(task);
+        // the row's own notes name this leave
+        const on_leave = (date) =>
+            this.at(task, start, end).off?.some(
+                ({ from, to, label }) => label && from <= date && date <= to,
+            );
+        return days(start, end).find(
+            (date, i) =>
+                date &&
+                date !== saved[i] &&
+                this.is_off(date, own) &&
+                !on_leave(date),
+        );
+    }
+
+    /** The day it ends on: one that ends at 00:00 does not touch that day. */
+    last_day(task, start, end) {
+        const last = parse(end);
+        const at_midnight =
+            !this.has_whole_days({ ...task, start, end }) &&
+            start &&
+            last > parse(start) &&
+            is_same(last, start_of(last, 'day'));
+        return format_date(at_midnight ? add_minutes(last, -1) : last, DATE);
+    }
+
+    move_notes(task, start, end) {
         const day = (value) =>
             this.opts.datetime
                 ? String(value).slice(0, 16)
@@ -1697,50 +2371,39 @@ export class Timeline {
         const [from, to] = [day(start), day(end)];
         const ends_after = (a, b) => this.overlaps(day(a), day(b));
         const notes = [];
-        const blocker = (task.depends_on || [])
-            .map(
-                (id) =>
-                    this.tasks.find(
-                        (other) => String(other.id) === String(id),
-                    ) || this.opts.find_task?.(id),
-            )
-            .find(
-                (other) =>
-                    other &&
-                    task_end(other) &&
-                    ends_after(task_end(other), from),
-            );
+        const blocker = this.blocker_of(task, from);
         if (blocker)
             notes.push([
                 'late',
                 this.text('starts_before', blocker.full_name || blocker.name),
             ]);
-        const resource = this.opts.resource;
-        const value = resource && task.values?.[resource];
         const pushed = [...this.preview_of(task, start, end)].slice(1);
-        const pushed_ids = new Set(pushed.map(([id]) => id));
-        const clash =
-            value &&
-            this.tasks.find(
+        const pushed_ids = pushed.map(([id]) => id);
+        const waiting = this.waiting_rows
+            .get(String(task.id))
+            ?.find(
                 (other) =>
-                    other !== task &&
-                    !pushed_ids.has(String(other.id)) &&
-                    other.start &&
-                    other.values?.[resource] === value &&
+                    String(other.id) !== String(task.id) &&
+                    !pushed_ids.includes(String(other.id)) &&
                     !['done', 'stopped'].includes(other.state) &&
-                    ends_after(to, other.start) &&
-                    ends_after(task_end(other), from),
+                    other.start &&
+                    ends_after(to, other.start),
             );
-        if (clash)
+        if (waiting)
+            notes.push([
+                'late',
+                this.text('ends_after', waiting.full_name || waiting.name),
+            ]);
+        notes.push(...this.clashes_of(task, from, to, pushed_ids));
+        const day_off = this.new_day_off(task, start, end);
+        if (day_off)
             notes.push([
                 'warning',
-                this.text('clashes_with', clash.full_name || clash.name),
+                this.text('day_off', this.format_days(day_off, day_off)),
             ]);
         if (pushed.length === 1) {
             const [[id, dates]] = pushed;
-            const other =
-                this.tasks.find((t) => String(t.id) === id) ||
-                this.opts.find_task?.(id);
+            const other = this.find_task(id);
             notes.push([
                 'moved',
                 this.text(
@@ -1758,51 +2421,133 @@ export class Timeline {
     pushed_by(task, end) {
         const moves = this.opts.moves_waiting;
         if (!moves) return [];
-        return this.tasks.filter(
+        return [...this.all_tasks, ...this.hidden_tasks].filter(
             (other) =>
                 other.depends_on?.some(
                     (id) => String(id) === String(task.id),
                 ) &&
                 other.start &&
                 is_before(parse(other.start), parse(end)) &&
-                moves(other.values),
+                moves(other.values, task.values),
         );
     }
 
     /** Shows a row at unsaved dates and where the rows it pushes would go; no task clears it. */
     set_preview(task, start, end) {
-        if (!this.drag) this.held_preview = task ? [task, start, end] : null;
+        this.held_preview = task ? [task, start, end] : null;
+        this.preview_waiting = Boolean(this.drag);
+        if (!this.drag) this.draw_preview(task, start, end);
+    }
+
+    /** The held preview for the rows as they are now. */
+    refresh_preview() {
+        if (!this.held_preview) return;
+        const [held, start, end] = this.held_preview;
+        const id = String(held.id);
+        const task =
+            this.all_tasks.find((other) => String(other.id) === id) || held;
+        this.held_preview = [task, start, end];
+        // the same dates can say something else now
+        this.preview_key = null;
+        this.fill_preview(task, start, end);
+    }
+
+    /** Whether the preview is another one now. */
+    fill_preview(task, start, end) {
         const preview = task ? this.preview_of(task, start, end) : null;
-        const key = preview && JSON.stringify([...preview]);
-        if (key === this.preview_key) return;
-        const ids = new Set([
-            ...(this.preview?.keys() || []),
-            ...(preview?.keys() || []),
-        ]);
+        const edited = task && this.at(task, start, end);
+        const key =
+            preview &&
+            JSON.stringify([
+                ...preview,
+                edited.name,
+                edited.state,
+                edited.tone,
+                edited.notes,
+            ]);
+        if (key === this.preview_key) return false;
         this.preview = preview;
         this.preview_key = key;
-        if (!this.rows?.length) return;
+        this.judged = new Map();
+        const { resource } = this.opts;
+        this.preview_resources = new Set(
+            [...(preview?.keys() || [])]
+                .map((id) => this.find_task(id)?.values?.[resource])
+                .filter(Boolean),
+        );
+        // with those it waits for and those that wait for it
+        this.preview_links = new Set(
+            [...(preview?.keys() || [])].flatMap((id) => [
+                id,
+                ...(this.find_task(id)?.depends_on || []).map(String),
+                ...(this.waiting_rows.get(id) || []).map((other) =>
+                    String(other.id),
+                ),
+            ]),
+        );
+        this.edited = edited;
+        return true;
+    }
+
+    draw_preview(task, start, end) {
+        const ids = new Set(this.preview && this.preview_links);
+        // those that clash with them
+        const near = new Set(this.preview_resources);
+        if (!this.fill_preview(task, start, end)) return;
+        this.clashing = this.find_clashes();
+        for (const id of this.preview_links) ids.add(id);
+        for (const value of this.preview_resources) near.add(value);
+        const stale = [];
         for (const [index, { el }] of this.drawn) {
-            const id =
-                this.rows[index].task && String(this.rows[index].task.id);
-            if (!ids.has(id) || (this.drag && el.contains(this.drag.el)))
+            const { type, task: row_task } = this.rows[index];
+            // a group's bar covers the new dates too
+            const changes =
+                type === 'group' ||
+                (row_task &&
+                    (ids.has(String(row_task.id)) ||
+                        near.has(row_task.values?.[this.opts.resource])));
+            if (
+                !changes ||
+                (this.drag && el.contains(this.drag.el)) ||
+                // a key press goes on from it
+                (type === 'group' && el.contains(document.activeElement))
+            )
                 continue;
-            el.remove();
+            stale.push(el);
             this.drawn.delete(index);
         }
-        this.draw_rows();
+        this.draw_rows([], stale);
         this.draw_arrows();
         this.update_edges();
     }
 
     /** Each row a save moves goes to a day after the end of the one it waits for, and so on down. */
     preview_of(task, start, end) {
-        const dates = new Map([[String(task.id), { start, end }]]);
-        const queue = [[task, end]];
+        const first = String(task.id);
+        const dates = new Map([[first, { start, end }]]);
+        const queue = [{ task, end, by: null }];
+        const is_before_itself = (id, step) => {
+            for (; step; step = step.by)
+                if (String(step.task.id) === id) return true;
+            return false;
+        };
         while (queue.length) {
-            const [from, from_end] = queue.shift();
-            for (const other of this.pushed_by(from, from_end)) {
-                if (dates.has(String(other.id))) continue;
+            const step = queue.shift();
+            const from_end = step.end;
+            for (const other of this.pushed_by(step.task, from_end)) {
+                const id = String(other.id);
+                if (id === first) continue;
+                const known = dates.get(id);
+                // the latest of those it waits for counts; a circle goes around once
+                if (
+                    known &&
+                    (!is_before(
+                        parse(known.start),
+                        add_days(parse(from_end), 1),
+                    ) ||
+                        is_before_itself(id, step))
+                )
+                    continue;
                 const pattern =
                     String(other.start).length > 10 ? DATETIME : DATE;
                 const days = diff(
@@ -1814,14 +2559,18 @@ export class Timeline {
                 const new_end = add_days(new_start, days);
                 // a row with no end keeps none
                 const no_end = this.has_no_end(other);
-                dates.set(String(other.id), {
+                dates.set(id, {
                     start: format_date(new_start, pattern),
                     ...(no_end
                         ? { no_end }
                         : { end: format_date(new_end, pattern) }),
                     pushed: true,
                 });
-                queue.push([other, format_date(new_end, pattern)]);
+                queue.push({
+                    task: other,
+                    end: format_date(new_end, pattern),
+                    by: step,
+                });
             }
         }
         return dates;
@@ -1829,14 +2578,34 @@ export class Timeline {
 
     /** A row at the dates the preview gives it. */
     shown(task) {
-        const dates = this.preview?.get(String(task.id));
-        return dates ? { ...task, start: dates.start, end: dates.end } : task;
+        const id = String(task.id);
+        const dates = this.preview?.get(id);
+        if (!dates) {
+            // the move can end what it waits for
+            if (!this.preview?.has(String(task.waits_for_late?.id)))
+                return task;
+            if (!this.judged.has(id))
+                this.judged.set(id, this.at(task, task.start, task_end(task)));
+            return this.judged.get(id);
+        }
+        if (!dates.pushed) return this.edited;
+        dates.task ||= this.at(task, dates.start, dates.end);
+        return dates.task;
+    }
+
+    /** A row at other dates, with what the app says about it there. */
+    at(task, start, end) {
+        const at = this.opts.task_at?.(task, start, end);
+        if (at) return { ...at, start, end };
+        // an end at the start is only where a bar without one is drawn
+        const no_end = this.has_no_end(task) && (!end || end === start);
+        return { ...task, bad_dates: null, no_end, start, end };
     }
 
     /** The working days a moved bar keeps; 0 when it moves by plain days. */
-    kept_working_days({ task, mode, delta }) {
-        if (!delta || mode !== 'move' || task.point || this.opts.datetime)
-            return 0;
+    kept_working_days({ from: task, mode, delta }) {
+        if (!this.opts.keep_working_days || !delta || mode !== 'move') return 0;
+        if (task.point || this.opts.datetime) return 0;
         if (this.has_bad_dates(task)) return 0;
         return (
             this.working_days(task.start, task_end(task), this.own_off(task)) ||
@@ -1844,17 +2613,20 @@ export class Timeline {
         );
     }
 
-    /** The holidays a moved bar passes decide its dates. Returns a promise while they load. */
+    /** The holidays a moved bar passes decide its dates, and a day off on one of them is told.
+     * Returns a promise while they load. */
     load_dragged_calendar(drag) {
-        if (drag.mode !== 'move' || drag.task.point || this.opts.datetime)
-            return null;
+        if (!this.opts.keep_working_days) return null;
         const { start, end } = this.dragged_dates(drag);
-        const dates = [start, end, drag.task.start, task_end(drag.task)].sort();
-        return this.opts.load_calendar?.(dates[0], dates[3]);
+        const days = [start, end, drag.task.start, task_end(drag.task)]
+            .filter(Boolean)
+            .map((date) => format_date(parse(date), DATE))
+            .sort();
+        return this.opts.load_calendar?.(days[0], days.at(-1));
     }
 
     dragged_dates(drag) {
-        const { task, mode, delta } = drag;
+        const { from: task, mode, delta } = drag;
         const pattern = this.opts.datetime ? DATETIME : DATE;
         let start = parse(task.start);
         // a bar that ends before it starts is drawn at its start
@@ -1878,7 +2650,7 @@ export class Timeline {
         }
         if (mode !== 'end') start = add_minutes(start, delta);
         if (mode !== 'start') end = add_minutes(end, delta);
-        const shortest = this.opts.datetime ? 30 : 0;
+        const shortest = this.shortest(task);
         if (mode !== 'move' && diff(end, start, 'minutes') < shortest) {
             if (mode === 'start') start = add_minutes(end, -shortest);
             else end = add_minutes(start, shortest);
@@ -1891,17 +2663,27 @@ export class Timeline {
 
     /** The dates a drag changes: a missing end stays missing unless the end itself is dragged. */
     changed_dates(drag) {
-        const { task, mode } = drag;
+        const { task, from, mode, is_held } = drag;
         const dates = this.dragged_dates(drag);
-        const differs = (a, b) => !is_same(parse(a), parse(b));
+        // not only from the saved dates: back to those is a change of unsaved ones
+        const differs = (a, b, shown) =>
+            !is_same(parse(a), parse(b)) ||
+            (is_held && !is_same(parse(a), parse(shown)));
         const changed = {};
-        if (mode !== 'end' && differs(dates.start, task.start))
+        if (
+            (mode !== 'end' || is_held) &&
+            differs(dates.start, task.start, from.start)
+        )
             changed.start = dates.start;
         const moves_end =
-            mode === 'end' || (mode === 'move' && !this.has_no_end(task));
+            mode === 'end' ||
+            ((mode === 'move' || is_held) &&
+                from.end &&
+                !this.has_no_end(from));
         if (
             moves_end &&
-            (this.has_no_end(task) || differs(dates.end, task_end(task)))
+            (this.has_no_end(task) ||
+                differs(dates.end, task_end(task), task_end(from)))
         )
             changed.end = dates.end;
         return changed;
@@ -1910,8 +2692,14 @@ export class Timeline {
     end_drag() {
         const drag = this.drag;
         this.drag = null;
-        this.preview = this.preview_key = null;
-        if (this.held_preview) this.set_preview(...this.held_preview);
+        cancelAnimationFrame(this.edge_frame);
+        this.edge_frame = null;
+        drag.ghost?.remove();
+        // a press that moved nothing keeps its rows: the click that follows needs them
+        if (drag.moved) this.preview = this.preview_key = null;
+        if (drag.moved ? this.held_preview : this.preview_waiting)
+            this.draw_preview(...(this.held_preview || []));
+        this.preview_waiting = false;
         drag.el.removeEventListener('pointermove', this.on_pointermove);
         drag.el.removeEventListener('pointerup', this.on_pointerup);
         drag.el.removeEventListener('pointercancel', this.cancel_drag);
@@ -1945,6 +2733,13 @@ export class Timeline {
                 () => !this.destroyed && this.drop(drag, true),
                 () => !this.destroyed && this.render_late(),
             );
+        // the app can have given new rows during the drag; those of its `get_rows` stay
+        if (!drag.is_own) {
+            const id = String(drag.task.id);
+            drag.task =
+                this.opts.tasks.find((task) => String(task.id) === id) ||
+                drag.task;
+        }
         const dates = this.changed_dates(drag);
         if (!dates.start && !dates.end) return this.render_late();
         const { start, end } = this.dragged_dates(drag);
@@ -1982,7 +2777,10 @@ export class Timeline {
     on_drag_key = (e) => {
         if (e.key !== 'Escape') return;
         e.stopPropagation();
+        const { scroll0, edge_time } = this.drag;
         this.cancel_drag();
+        // back to where it was before the side scrolled it
+        if (edge_time) this.wrapper.scrollLeft = scroll0;
     };
 
     report_visible() {
@@ -2001,21 +2799,39 @@ export class Timeline {
     }
 
     /** With `rows`, also scrolls down to the bars there: in one scroll, as a second stops the first. */
-    scroll_to(date, where = 'start', behavior = 'auto', { rows = false } = {}) {
-        if (!this.origin) {
+    scroll_to(
+        date,
+        where = 'start',
+        behavior = 'auto',
+        { rows = false, key = null, top = null } = {},
+    ) {
+        if (!this.origin || this.is_hidden) {
             this.show_waiting = { date, where, rows };
+            // drawn before: it scrolls once it shows again
+            this.render_waiting = Boolean(this.origin);
             return;
         }
+        this.date_waiting = null;
         const view = this.view_width();
         const x = this.x_of(date);
         const left =
             where === 'center'
                 ? Math.max(0, x - view / 2)
                 : this.start_left(date);
-        const index = rows ? this.bars_index(date) : undefined;
-        if (index === undefined)
-            return this.wrapper.scrollTo({ left, behavior });
-        this.wrapper.scrollTo({ left, top: this.row_top(index), behavior });
+        // the canvas ends too soon for it: again when more dates are drawn
+        if (
+            left > this.width - view &&
+            this.can_reach(format_date(this.time_at(left + view), DATE))
+        )
+            this.date_waiting = { date, where, rows };
+        // `key`: the row picked before a draw stopped the scroll
+        if (rows && !key && top === null)
+            ({ key, top } = this.place_of_bars(date, rows));
+        const index = this.index_by_key.get(key);
+        if (index !== undefined) top = this.row_top(index);
+        this.set_going(behavior, { date, where, rows, key, top });
+        if (top === null) return this.wrapper.scrollTo({ left, behavior });
+        this.wrapper.scrollTo({ left, top, behavior });
         this.draw_rows();
     }
 
@@ -2059,6 +2875,9 @@ export class Timeline {
         this.render({ keep_scroll: true });
         if (this.render_waiting) this.show_waiting = { date, where: 'start' };
         else this.scroll_to(date);
+        // its dates are still loading
+        if (!this.is_drawn(date) && this.can_reach(date))
+            this.date_waiting = { date };
     }
 
     task_of(el) {
@@ -2082,7 +2901,7 @@ export class Timeline {
         const edge = e.target.closest('.gantt-edge');
         if (edge) {
             const task = this.task_of(edge);
-            return this.opts.go_to(task.start, task);
+            return this.opts.go_to(this.shown(task).start, task);
         }
         const marker = e.target.closest(
             '.gantt-bar, .gantt-point, .gantt-label',
@@ -2113,7 +2932,7 @@ export class Timeline {
         if (el && el === this.tooltip_el && el.contains(e.relatedTarget))
             return;
         // a scroll by Tab can move something else under the pointer
-        if (!el && this.tooltip_el?.matches(':focus-visible')) return;
+        if (!el && this.is_tooltip_by_key) return;
         this.hide_tooltip();
         if (!el || this.drag || e.pointerType === 'touch') return;
         this.set_tooltip(el);
@@ -2121,19 +2940,32 @@ export class Timeline {
         this.tooltip.show(false);
     }
 
+    /** A browser takes a bar under the names for one on screen. */
+    uncover(el) {
+        if (!el.closest('.gantt-lane') || this.drag) return;
+        const { left, right } = el.getBoundingClientRect();
+        const { start } = this.dates_box();
+        if (right < start + 4)
+            this.wrapper.scrollLeft += left - start - this.view_width() * 0.3;
+    }
+
     on_focusin(e) {
         const el = e.target.closest(TOOLTIP_PARTS);
         if (!el?.matches(':focus-visible')) return;
+        // drawn again, as after a drag: a note that was not there does not come up
+        if (this.restoring_focus && !this.restoring_focus.had_tooltip) return;
+        if (!this.restoring_focus) this.uncover(el);
         this.hide_tooltip();
         this.set_tooltip(el);
+        this.is_tooltip_by_key = true;
         // after the scroll that brings it on screen, which hides the tooltip
         requestAnimationFrame(() => {
             if (this.tooltip_el !== el) return;
             const { left, right } = el.getBoundingClientRect();
-            const end = this.wrapper.getBoundingClientRect().right;
-            const start = el.closest('.gantt-lane')
-                ? end - this.view_width()
-                : left;
+            const in_lane = el.closest('.gantt-lane');
+            const dates = this.dates_box();
+            const start = in_lane ? dates.start : left;
+            const end = in_lane ? dates.end : right;
             this.place_tooltip(
                 (Math.max(left, start) + Math.min(right, end)) / 2,
             );
@@ -2144,13 +2976,23 @@ export class Timeline {
     set_tooltip(el) {
         this.tooltip_el = el;
         this.tooltip.set_text(
-            el.dataset.tooltip || this.tooltip_text(this.task_of(el)),
+            el.dataset.tooltip || this.tooltip_text(this.drawn_task(el)),
             el,
         );
     }
 
+    /** The row as its bar is drawn: a pushed one is still at its old place. */
+    drawn_task(el) {
+        const task = this.task_of(el);
+        const is_pushed = this.preview?.get(String(task.id))?.pushed;
+        return is_pushed ? task : this.shown(task);
+    }
+
     tooltip_text(task) {
-        const notes = this.notes_of(task).map(([, text]) => text);
+        const notes = [
+            ...this.notes_of(this.shown(task)),
+            ...this.clash_notes(task),
+        ].map(([, text]) => text);
         const was = task.change?.was;
         const lines = [
             task.name,
@@ -2182,11 +3024,13 @@ export class Timeline {
     hide_tooltip() {
         this.tooltip.hide();
         this.tooltip_el = null;
+        this.is_tooltip_by_key = false;
     }
 
     /** Says why a bar whose dates can't change does not move. */
     watch_locked_drag(down, task) {
         const on_up = (up) => {
+            if (this.destroyed) return;
             if (Math.abs(up.clientX - down.clientX) >= 8)
                 this.opts.on_locked_drag?.(task);
         };
@@ -2217,39 +3061,108 @@ export class Timeline {
         this.opts.on_select?.(task, { keyboard: true });
     }
 
-    /** Scrolls down to the first bar in the dates on screen, when the rows on screen have none. */
+    /** Scrolls down to the first bar in the dates on screen, when the rows on screen have none
+     * and none of them is late: those tell it at the edge. Not past a late row. */
     show_first_bar() {
-        const has_bar = this.bar_in_view();
         const { first, last } = this.rows_on_screen(true);
-        if (this.rows.slice(first, last).some(has_bar)) return;
-        const index = this.rows.findIndex(has_bar);
-        if (index !== -1) this.scroll_to_row(index);
+        const is_late = ({ task }) => task?.state === 'late';
+        if (this.rows.slice(first, last).some(is_late)) return;
+        const bar = this.bars_index();
+        if (bar === undefined) return;
+        const late = this.rows.slice(last, bar).findIndex(is_late);
+        this.scroll_to_row(this.with_group(late < 0 ? bar : last + late));
     }
 
-    /** After a jump to a date: scrolls to the first bar that starts there, or else one that is there. */
-    show_bars_at(date) {
-        const index = this.bars_index(date);
-        if (index !== undefined) this.scroll_to_row(index, 0, 'smooth');
+    /** As `show_first_bar`, after a jump to a date. */
+    show_bars_at(date, day) {
+        const { key, top } = this.place_of_bars(date, day);
+        if (key) this.scroll_to_row(this.index_by_key.get(key), 0, 'smooth');
+        else if (top !== null) {
+            this.set_going('smooth', { top });
+            this.wrapper.scrollTo({ top, behavior: 'smooth' });
+        }
     }
 
-    bars_index(date) {
-        return [this.bar_in_view(date, true), this.bar_in_view(date)]
-            .map((test) => this.rows.findIndex(test))
-            .find((index) => index !== -1);
+    /** Where a jump to this date moves the list: the `key` of a row, or a `top`, or neither.
+     * `day`: the day that was asked for; `true` for today. */
+    place_of_bars(date, day) {
+        if (day === this.opts.today()) day = true;
+        const { scrollTop, scrollHeight, clientHeight } = this.wrapper;
+        const { list_moved } = this;
+        const at_end = scrollHeight - clientHeight;
+        // not scrolled since the last jump
+        const is_there =
+            list_moved &&
+            Math.abs(scrollTop - Math.min(list_moved.to, at_end)) < 2;
+        this.list_moved = null;
+        // back to today: the rows that showed before
+        if (is_there && day === true) {
+            const { first, last } = this.rows_on_screen(true, list_moved.from);
+            if (this.rows.slice(first, last).some(this.bar_in_view(date)))
+                return { key: null, top: list_moved.from };
+        }
+        const index = this.bars_index(date, day);
+        if (index === undefined) {
+            if (is_there) this.list_moved = list_moved;
+            return { key: null, top: null };
+        }
+        const row = this.with_group(index);
+        this.list_moved = {
+            from: is_there ? list_moved.from : scrollTop,
+            to: this.row_top(row),
+        };
+        return { key: this.row_key(this.rows[row]), top: null };
     }
 
-    /** A test for rows with a bar in the dates on screen, or in those `scroll_to(date)` shows. */
-    bar_in_view(date = null, starts = false) {
+    /** The group's own row when this is its first one, so its name stays on screen. */
+    with_group(index) {
+        return this.rows[index - 1]?.type === 'group' ? index - 1 : index;
+    }
+
+    /** The first row with a bar on that day, or near it; none when a row on screen has one: late
+     * rows stay in view. */
+    bars_index(date, day = true) {
+        const { first, last } = this.rows_on_screen(true);
+        const in_view = this.bar_in_view(date);
+        const tests = [in_view];
+        if (day !== true) {
+            // a bar that runs through all of the dates says little
+            const ends_there = this.bar_in_view(date, true);
+            const x = this.x_of(day);
+            const on_day = (row) => {
+                if (!ends_there(row)) return false;
+                const bar = this.bar_of(row.task);
+                const end = bar.x + (row.task.point ? 1 : bar.width);
+                return bar.x < x + this.day_width && end > x;
+            };
+            tests.unshift(on_day, ends_there);
+        }
+        for (const test of tests) {
+            if (this.rows.slice(first, last).some(test)) return undefined;
+            const index = this.rows.findIndex(test);
+            if (index !== -1) return index;
+        }
+        return undefined;
+    }
+
+    /** A test for rows with a bar in the dates on screen, or in those `scroll_to(date)` shows; `has_edge`: one that starts or ends there. */
+    bar_in_view(date = null, has_edge = false) {
         const left = date ? this.start_left(date) : this.wrapper.scrollLeft;
         const right = left + this.view_width();
         return ({ type, task }) => {
             if (type !== 'task') return false;
             const bar = this.bar_of(task);
-            return (
-                bar.x < right &&
-                (starts ? bar.x >= left : bar.x + bar.width > left)
-            );
+            const end = bar.x + bar.width;
+            if (has_edge && bar.x < left && end > right) return false;
+            return bar.x < right && end > left;
         };
+    }
+
+    /** Whether a bar at these dates would show without scrolling sideways. */
+    shows_dates(task, start, end) {
+        if (!this.origin) return true;
+        const at = { ...task, bad_dates: null, start, end };
+        return this.bar_in_view()({ type: 'task', task: at });
     }
 
     show_row(id) {
@@ -2258,18 +3171,51 @@ export class Timeline {
         this.scroll_to_row(index, this.wrapper.clientHeight / 3);
     }
 
+    /** A draw stops a smooth scroll: until it ends, this is where it goes. */
+    set_going(behavior, target) {
+        this.going_to =
+            behavior === 'smooth'
+                ? { ...target, until: performance.now() + SMOOTH_SCROLL_TIME }
+                : null;
+    }
+
+    /** Ends a smooth scroll that a draw stopped, at once. */
+    go_on() {
+        const { going_to } = this;
+        if (!going_to || performance.now() > going_to.until) return false;
+        const { date, where, rows, key, top } = going_to;
+        const jump = () => {
+            if (date) this.scroll_to(date, where, 'auto', { rows, key, top });
+            else if (this.index_by_key.has(key))
+                this.scroll_to_row(this.index_by_key.get(key));
+            else if (top != null) this.wrapper.scrollTo({ top });
+            this.going_to = going_to;
+        };
+        jump();
+        // Chrome drops a scroll that comes while it still ends the one the draw stopped
+        requestAnimationFrame(() =>
+            requestAnimationFrame(
+                () => !this.destroyed && this.going_to === going_to && jump(),
+            ),
+        );
+        return true;
+    }
+
     /** Puts a row this far below the header. */
     scroll_to_row(index, offset = 0, behavior = 'auto') {
+        this.date_waiting = null;
+        this.set_going(behavior, { key: this.row_key(this.rows[index]) });
         this.wrapper.scrollTo({ top: this.row_top(index) - offset, behavior });
         this.draw_rows();
     }
 
     reveal(task) {
         if (!task) return;
-        const bar = this.bar_of(task);
+        const shown = this.shown(task);
+        const bar = this.bar_of(shown);
         const left = this.wrapper.scrollLeft;
         if (bar.x + bar.width < left || bar.x > left + this.view_width()) {
-            this.opts.go_to(task.start, task);
+            this.opts.go_to(shown.start, task);
         }
     }
 
@@ -2281,7 +3227,7 @@ export class Timeline {
                 row.dataset.id === this.selected_id,
             );
         }
-        this.draw_arrows();
+        this.draw_lit_arrows();
     }
 
     /** Every link in a light line, or only the selected row's; the selected row's links show darker. */
@@ -2302,50 +3248,59 @@ export class Timeline {
     set_hovered(id) {
         if (id === this.hovered_id) return;
         this.hovered_id = id;
-        if (this.show_links) this.draw_arrows();
+        if (this.show_links) this.draw_lit_arrows();
     }
 
     /** Arrows for the selected (and hovered) row; every other link is light when `show_links`. */
     draw_arrows() {
-        this.wrapper.querySelector('.gantt-arrows')?.remove();
-        if (!this.tasks) return;
-        const lit = new Set([this.selected_id]);
-        if (this.show_links) lit.add(this.hovered_id);
-        lit.delete(null);
-        lit.delete(undefined);
+        for (const el of this.wrapper.querySelectorAll('.gantt-arrows'))
+            el.remove();
         // a row in more than one group is in `tasks` more than once
         const tasks = new Set(this.tasks);
         const by_id = new Map(
             [...tasks].map((task) => [String(task.id), task]),
         );
-        const links = [];
+        this.links = [];
         for (const task of tasks) {
             for (const id of task.depends_on || []) {
                 const from = by_id.get(String(id));
-                if (!from || from === task) continue;
-                const dark = lit.has(String(id)) || lit.has(String(task.id));
-                if (dark || this.show_links) links.push([from, task, !dark]);
+                if (from && from !== task) this.links.push([from, task]);
             }
         }
-        // the dark ones over the light ones
-        links.sort((a, b) => b[2] - a[2]);
-        const copies = new Map();
+        this.copies = new Map();
         this.rows.forEach(({ task }, index) => {
-            if (task) copies.set(task, [...(copies.get(task) || []), index]);
+            if (!task) return;
+            if (this.copies.has(task)) this.copies.get(task).push(index);
+            else this.copies.set(task, [index]);
         });
-        const paths = links
-            .filter(([from, to]) => copies.has(from) && copies.has(to))
-            .map(([from, to, light]) =>
-                this.arrow_path(from, to, copies, light),
-            );
-        if (!paths.length) return;
-        const body = this.wrapper.querySelector('.gantt-body');
-        body.insertAdjacentHTML(
-            'beforeend',
-            `<svg class="gantt-arrows" width="${this.width}" height="${this.row_top(
-                this.rows.length,
-            )}" aria-hidden="true">${paths.join('')}</svg>`,
+        if (this.show_links) this.add_arrows(this.links, 'all', true);
+        this.draw_lit_arrows();
+    }
+
+    /** Those of the selected row and the one under the pointer, over the light ones. */
+    draw_lit_arrows() {
+        this.wrapper.querySelector('.gantt-arrows.lit')?.remove();
+        const lit = new Set([this.selected_id]);
+        if (this.show_links) lit.add(this.hovered_id);
+        const links = (this.links || []).filter((link) =>
+            link.some(({ id }) => lit.has(String(id))),
         );
+        this.add_arrows(links, 'lit', false);
+    }
+
+    add_arrows(links, css_class, light) {
+        if (!links.length) return;
+        const paths = links.map(([from, to]) =>
+            this.arrow_path(from, to, this.copies, light),
+        );
+        this.wrapper
+            .querySelector('.gantt-body')
+            .insertAdjacentHTML(
+                'beforeend',
+                `<svg class="gantt-arrows ${css_class}" width="${this.width}" height="${this.row_top(
+                    this.rows.length,
+                )}" aria-hidden="true">${paths.join('')}</svg>`,
+            );
     }
 
     /** A row can be in more than one group: the arrow joins the two copies that are closest. */
@@ -2370,14 +3325,15 @@ export class Timeline {
         const b = this.bar_of(to);
         const going_up = to_top < from_top;
         const x1 = a.x + a.width - Math.min(10, a.width / 2);
-        const y1 = from_top + (going_up ? 8 : this.row_height - 8);
+        const gap = (this.row_height - 24) / 2;
+        const y1 = from_top + (going_up ? gap : this.row_height - gap);
         const x2 = b.x - (to.point ? 8 : 2);
         const y2 = to_top + this.row_height / 2;
         const clash = !light && this.overlaps(task_end(from), to.start);
         // a row that starts left of the line goes around its bar, along the line between the rows
         const y3 = going_up ? to_top + this.row_height : to_top;
         const line =
-            x2 < x1 && this.overlaps(task_end(from), to.start)
+            x2 < x1 && this.overlaps(this.busy_until(from), to.start)
                 ? `M ${x1} ${y1} V ${y3} H ${x2 - 10} V ${y2} H ${x2}`
                 : `M ${x1} ${y1} V ${y2} H ${x2}`;
         return `<g class="gantt-arrow ${clash ? 'clash' : ''} ${light ? 'light' : ''}">

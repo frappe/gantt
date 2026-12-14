@@ -23,9 +23,13 @@ export default class Arrow {
         }
         start_x -= 10;
 
+        const from_is_below_to =
+            this.from_task.task._index > this.to_task.task._index;
+
+        // an arrow that goes up leaves from the top of the bar
         let start_y =
             this.gantt.config.header_height +
-            this.gantt.options.bar_height +
+            (from_is_below_to ? 0 : this.gantt.options.bar_height) +
             (this.gantt.options.padding + this.gantt.options.bar_height) *
                 this.from_task.task._index +
             this.gantt.options.padding / 2;
@@ -37,9 +41,6 @@ export default class Arrow {
             (this.gantt.options.padding + this.gantt.options.bar_height) *
                 this.to_task.task._index +
             this.gantt.options.padding / 2;
-
-        const from_is_below_to =
-            this.from_task.task._index > this.to_task.task._index;
 
         let curve = this.gantt.options.arrow_curve;
         const clockwise = from_is_below_to ? 1 : 0;
@@ -62,8 +63,8 @@ export default class Arrow {
             const left = this.to_task.$bar.getX() - this.gantt.options.padding;
             this.path = `
                 M ${start_x} ${start_y}
-                v ${down_1}
-                a ${curve} ${curve} 0 0 1 ${-curve} ${curve}
+                v ${from_is_below_to ? -down_1 : down_1}
+                a ${curve} ${curve} 0 0 ${from_is_below_to ? 0 : 1} ${-curve} ${curve_y}
                 H ${left}
                 a ${curve} ${curve} 0 0 ${clockwise} ${-curve} ${curve_y}
                 V ${down_2}
@@ -74,13 +75,14 @@ export default class Arrow {
                 l -5 5`;
         } else {
             if (end_x < start_x + curve) curve = end_x - start_x;
+            curve_y = from_is_below_to ? -curve : curve;
 
             let offset = from_is_below_to ? end_y + curve : end_y - curve;
 
             this.path = `
               M ${start_x} ${start_y}
               V ${offset}
-              a ${curve} ${curve} 0 0 ${clockwise} ${curve} ${curve}
+              a ${curve} ${curve} 0 0 ${clockwise} ${curve} ${curve_y}
               L ${end_x} ${end_y}
               m -5 -5
               l 5 5

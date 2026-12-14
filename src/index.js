@@ -87,10 +87,12 @@ export default class Gantt {
                 }
                 return mode;
             });
+            options.view_modes = options.view_modes.filter(Boolean);
             // automatically set the view mode to the first option
             options.view_mode = options.view_modes[0];
         }
         this.options = { ...DEFAULT_OPTIONS, ...options };
+        this.options.view_mode ||= DEFAULT_OPTIONS.view_mode;
         const CSS_VARIABLES = {
             'grid-height': 'container_height',
             'bar-height': 'bar_height',
@@ -102,11 +104,14 @@ export default class Gantt {
             if (setting !== 'auto')
                 this.$container.style.setProperty(
                     '--gv-' + name,
-                    setting + 'px',
+                    isNaN(setting) ? setting : setting + 'px',
                 );
         }
 
         this.config = {
+            // update_options() needs the scale on screen to keep its place
+            ...this.config,
+            ignored_function: undefined,
             ignored_dates: [],
             ignored_positions: [],
             extend_by_units: 10,
@@ -139,7 +144,7 @@ export default class Gantt {
 
     setup_tasks(tasks) {
         this.tasks = tasks
-            .map((task, i) => {
+            .map((task) => {
                 if (!task.start) {
                     console.error(
                         `task "${task.id}" doesn't have a start date`,
@@ -147,9 +152,15 @@ export default class Gantt {
                     return false;
                 }
 
-                task._start = date_utils.parse(task.start);
+                const has_hours =
+                    (task.end === undefined || task.end === task._made_end) &&
+                    /\d(h|min|ms|s)/.test(task.duration);
                 if (task.end === undefined && task.duration !== undefined) {
-                    task.end = task._start;
+                    [task.end] = date_utils.read_dates(
+                        task.start,
+                        task.start,
+                        has_hours,
+                    );
                     let durations = task.duration.split(' ');
 
                     durations.forEach((tmpDuration) => {
@@ -157,15 +168,28 @@ export default class Gantt {
                             date_utils.parse_duration(tmpDuration);
                         task.end = date_utils.add(task.end, duration, scale);
                     });
+                    task._made_end = task.end;
                 }
                 if (!task.end) {
                     console.error(`task "${task.id}" doesn't have an end date`);
                     return false;
                 }
-                task._end = date_utils.parse(task.end);
+                const [start, end, is_day] = date_utils.read_dates(
+                    task.start,
+                    task.end,
+                    has_hours,
+                );
+                task._start = start;
+                task._end = end;
+                if (isNaN(task._start) || isNaN(task._end)) {
+                    console.error(`task "${task.id}" has an invalid date`);
+                    return false;
+                }
 
-                let diff = date_utils.diff(task._end, task._start, 'year');
-                if (diff < 0) {
+                if (
+                    date_utils.start_of(task._end, 'day') <
+                    date_utils.start_of(task._start, 'day')
+                ) {
                     console.error(
                         `start of task can't be after end of task: in task "${task.id}"`,
                     );
@@ -180,15 +204,9 @@ export default class Gantt {
                     return false;
                 }
 
-                // cache index
-                task._index = i;
-
-                // if hours is not set, assume the last day is full day
+                // the last day is a full day
                 // e.g: 2018-09-09 becomes 2018-09-09 23:59:59
-                const task_end_values = date_utils.get_date_values(task._end);
-                if (task_end_values.slice(3).every((d) => d === 0)) {
-                    task._end = date_utils.add(task._end, 24, 'hour');
-                }
+                if (is_day) task._end = date_utils.add(task._end, 24, 'hour');
 
                 // dependencies
                 if (
@@ -217,6 +235,7 @@ export default class Gantt {
                 return task;
             })
             .filter((t) => t);
+        this.tasks.forEach((task, i) => (task._index = i));
         this.setup_dependencies();
     }
 
@@ -251,18 +270,23 @@ export default class Gantt {
         mode = { ...default_mode, ...custom_mode };
 
         let old_pos, old_scroll_op;
+        const same_mode = this.config.view_mode?.name === mode.name;
         if (maintain_pos) {
-            old_pos = this.$container.scrollLeft;
+            old_pos = same_mode
+                ? this.$container.scrollLeft
+                : this.date_at(this.$container.scrollLeft);
             old_scroll_op = this.options.scroll_to;
             this.options.scroll_to = null;
         }
         this.options.view_mode = mode.name;
         this.config.view_mode = mode;
         this.update_view_scale(mode);
-        this.setup_dates(maintain_pos);
+        this.setup_dates(maintain_pos && same_mode);
         this.render();
         if (maintain_pos) {
-            this.$container.scrollLeft = old_pos;
+            this.$container.scrollLeft = same_mode
+                ? old_pos
+                : this.x_of(old_pos);
             this.options.scroll_to = old_scroll_op;
         }
         this.trigger_event('view_change', [mode]);
@@ -346,6 +370,31 @@ export default class Gantt {
         this.config.date_format =
             this.config.view_mode.date_format || this.options.date_format;
         this.gantt_start.setHours(0, 0, 0, 0);
+        if (!refresh && this.config.unit === 'day' && this.config.step === 7) {
+            const days_after_monday = (this.gantt_start.getDay() + 6) % 7;
+            this.gantt_start = date_utils.add(
+                this.gantt_start,
+                -days_after_monday,
+                'day',
+            );
+        }
+    }
+
+    x_of(date) {
+        const { unit, step, column_width } = this.config;
+        const units =
+            date_utils.to_units(date, unit) -
+            date_utils.to_units(this.gantt_start, unit);
+        return (units / step) * column_width;
+    }
+
+    date_at(x) {
+        const { unit, step, column_width } = this.config;
+        return date_utils.from_units(
+            date_utils.to_units(this.gantt_start, unit) +
+                (x / column_width) * step,
+            unit,
+        );
     }
 
     setup_date_values() {
@@ -424,7 +473,10 @@ export default class Gantt {
                     this.tasks.length -
                 10,
             this.options.container_height !== 'auto'
-                ? this.options.container_height
+                ? // an element that is not in the page yet has no height
+                  parseFloat(getComputedStyle(this.$container).height) ||
+                      parseFloat(this.options.container_height) ||
+                      0
                 : 0,
         );
 
@@ -523,7 +575,11 @@ export default class Gantt {
         if (this.options.today_button) {
             let $today_button = document.createElement('button');
             $today_button.classList.add('today-button');
-            $today_button.textContent = 'Today';
+            const today = new Intl.RelativeTimeFormat(this.options.language, {
+                numeric: 'auto',
+            }).format(0, 'day');
+            $today_button.textContent =
+                today.charAt(0).toUpperCase() + today.slice(1);
             $today_button.onclick = this.scroll_current.bind(this);
             this.$side_header.prepend($today_button);
             this.$today_button = $today_button;
@@ -644,10 +700,7 @@ export default class Gantt {
                     continue;
                 const is_holiday =
                     check_highlight(d) || (extra_func && extra_func(d));
-                const x =
-                    (date_utils.diff(d, this.gantt_start, this.config.unit) /
-                        this.config.step) *
-                    this.config.column_width;
+                const x = this.x_of(d);
                 const height = this.grid_height - this.config.header_height;
                 const d_formatted = date_utils
                     .format(d, 'YYYY-MM-DD', this.options.language)
@@ -704,14 +757,7 @@ export default class Gantt {
         const [_, el] = res;
         el.classList.add('current-date-highlight');
 
-        const diff_in_units = date_utils.diff(
-            new Date(),
-            this.gantt_start,
-            this.config.unit,
-        );
-
-        const left =
-            (diff_in_units / this.config.step) * this.config.column_width;
+        const left = this.x_of(new Date());
 
         this.$current_highlight = this.create_el({
             top: this.config.header_height,
@@ -737,12 +783,19 @@ export default class Gantt {
         const height =
             (this.options.bar_height + this.options.padding) *
             this.tasks.length;
-        this.layers.grid.innerHTML += `<pattern id="diagonalHatch" patternUnits="userSpaceOnUse" width="4" height="4">
-          <path d="M-1,1 l2,-2
-                   M0,4 l4,-4
-                   M3,5 l2,-2"
-                style="stroke:grey; stroke-width:0.3" />
-        </pattern>`;
+        const pattern = createSVG('pattern', {
+            id: 'diagonalHatch',
+            patternUnits: 'userSpaceOnUse',
+            width: 4,
+            height: 4,
+            append_to: this.layers.grid,
+        });
+        createSVG('path', {
+            d: 'M-1,1 l2,-2 M0,4 l4,-4 M3,5 l2,-2',
+            stroke: 'grey',
+            'stroke-width': 0.3,
+            append_to: pattern,
+        });
 
         for (
             let d = new Date(this.gantt_start);
@@ -757,15 +810,10 @@ export default class Gantt {
                     !this.config.ignored_function(d))
             )
                 continue;
-            let diff =
-                date_utils.convert_scales(
-                    date_utils.diff(d, this.gantt_start) + 'd',
-                    this.config.unit,
-                ) / this.config.step;
-
-            this.config.ignored_positions.push(diff * this.config.column_width);
+            const x = this.x_of(d);
+            this.config.ignored_positions.push(x);
             createSVG('rect', {
-                x: diff * this.config.column_width,
+                x,
                 y: this.config.header_height,
                 width: this.config.column_width,
                 height: height,
@@ -952,56 +1000,29 @@ export default class Gantt {
             date = date_utils.parse(date);
         }
 
-        // Weird bug where infinite padding results in one day offset in scroll
-        // Related to header-body displacement
-        const units_since_first_task = date_utils.diff(
-            date,
-            this.gantt_start,
-            this.config.unit,
-        );
-        const scroll_pos =
-            (units_since_first_task / this.config.step) *
-            this.config.column_width;
-
         this.$container.scrollTo({
-            left: scroll_pos - this.config.column_width / 6,
+            left: this.x_of(date) - this.config.column_width / 6,
             behavior: 'smooth',
         });
+        this.update_current_upper();
+    }
 
-        // Calculate current scroll position's upper text
-        if (this.$current) {
-            this.$current.classList.remove('current-upper');
-        }
+    // The upper text of the dates at the left edge stays in view.
+    update_current_upper() {
+        const { scrollLeft } = this.$container;
+        this.current_date = this.date_at(scrollLeft);
 
-        this.current_date = date_utils.add(
-            this.gantt_start,
-            this.$container.scrollLeft / this.config.column_width,
-            this.config.unit,
-        );
+        const text_at = (x) =>
+            this.upperTexts
+                .filter((el) => parseFloat(el.style.left) <= x)
+                .pop();
+        let $el = text_at(scrollLeft);
+        // the next text takes over before it reaches this one
+        if ($el) $el = text_at(scrollLeft + $el.clientWidth);
+        if ($el === this.$current) return;
 
-        let current_upper = this.config.view_mode.upper_text(
-            this.current_date,
-            null,
-            this.options.language,
-        );
-        let $el = this.upperTexts.find(
-            (el) => el.textContent === current_upper,
-        );
-
-        // Recalculate
-        this.current_date = date_utils.add(
-            this.gantt_start,
-            (this.$container.scrollLeft + $el.clientWidth) /
-                this.config.column_width,
-            this.config.unit,
-        );
-        current_upper = this.config.view_mode.upper_text(
-            this.current_date,
-            null,
-            this.options.language,
-        );
-        $el = this.upperTexts.find((el) => el.textContent === current_upper);
-        $el.classList.add('current-upper');
+        this.$current?.classList.remove('current-upper');
+        $el?.classList.add('current-upper');
         this.$current = $el;
     }
 
@@ -1011,47 +1032,21 @@ export default class Gantt {
     }
 
     get_closest_date() {
-        let now = new Date();
+        const now = new Date();
         if (now < this.gantt_start || now > this.gantt_end) return null;
 
-        let current = new Date(),
-            el = this.$container.querySelector(
-                '.date_' +
-                    sanitize(
-                        date_utils.format(
-                            current,
-                            this.config.date_format,
-                            this.options.language,
-                        ),
+        const column = this.dates.filter((date) => date <= now).pop();
+        const el = this.$container.querySelector(
+            '.date_' +
+                sanitize(
+                    date_utils.format(
+                        column,
+                        this.config.date_format,
+                        this.options.language,
                     ),
-            );
-
-        // safety check to prevent infinite loop
-        let c = 0;
-        while (!el && c < this.config.step) {
-            current = date_utils.add(current, -1, this.config.unit);
-            el = this.$container.querySelector(
-                '.date_' +
-                    sanitize(
-                        date_utils.format(
-                            current,
-                            this.config.date_format,
-                            this.options.language,
-                        ),
-                    ),
-            );
-            c++;
-        }
-        return [
-            new Date(
-                date_utils.format(
-                    current,
-                    this.config.date_format,
-                    this.options.language,
-                ) + ' ',
-            ),
-            el,
-        ];
+                ),
+        );
+        return [column, el];
     }
 
     bind_grid_click() {
@@ -1131,9 +1126,14 @@ export default class Gantt {
                 this.bar_being_dragged = true;
         });
 
-        $.on(this.$svg, 'mousedown', '.grid-column', (e) => {
-            this.trigger_event('date_click', [this.getDateFromClick(e)]);
-        });
+        $.on(
+            this.$svg,
+            'mousedown',
+            '.grid-row, .grid-column, .holiday-highlight, .ignored-bar',
+            (e) => {
+                this.trigger_event('date_click', [this.getDateFromClick(e)]);
+            },
+        );
 
         $.on(this.$svg, 'mousedown', '.bar-wrapper, .handle', (e, element) => {
             const bar_wrapper = $.closest('.bar-wrapper', element);
@@ -1176,44 +1176,37 @@ export default class Gantt {
         });
 
         if (this.options.infinite_padding) {
-            let extended = false;
-            $.on(this.$container, 'mousewheel', (e) => {
-                let trigger = this.$container.scrollWidth / 2;
-                if (!extended && e.currentTarget.scrollLeft <= trigger) {
-                    let old_scroll_left = e.currentTarget.scrollLeft;
-                    extended = true;
+            $.on(this.$container, 'wheel', () => {
+                const { scrollLeft, scrollWidth, clientWidth } =
+                    this.$container;
+                const units =
+                    Math.max(
+                        this.config.extend_by_units,
+                        Math.ceil(clientWidth / this.config.column_width),
+                    ) * this.config.step;
 
-                    this.gantt_start = date_utils.add(
-                        this.gantt_start,
-                        -this.config.extend_by_units,
-                        this.config.unit,
+                if (scrollLeft <= clientWidth) {
+                    const old_start = this.gantt_start;
+                    this.gantt_start = date_utils.start_of(
+                        date_utils.add(old_start, -units, this.config.unit),
+                        'day',
                     );
                     this.setup_date_values();
                     this.render();
-                    e.currentTarget.scrollLeft =
-                        old_scroll_left +
-                        this.config.column_width * this.config.extend_by_units;
-                    setTimeout(() => (extended = false), 300);
-                }
-
-                if (
-                    !extended &&
-                    e.currentTarget.scrollWidth -
-                        (e.currentTarget.scrollLeft +
-                            e.currentTarget.clientWidth) <=
-                        trigger
+                    this.$container.scrollLeft =
+                        scrollLeft + this.x_of(old_start);
+                } else if (
+                    scrollWidth - scrollLeft - clientWidth <=
+                    clientWidth
                 ) {
-                    let old_scroll_left = e.currentTarget.scrollLeft;
-                    extended = true;
                     this.gantt_end = date_utils.add(
                         this.gantt_end,
-                        this.config.extend_by_units,
+                        units,
                         this.config.unit,
                     );
                     this.setup_date_values();
                     this.render();
-                    e.currentTarget.scrollLeft = old_scroll_left;
-                    setTimeout(() => (extended = false), 300);
+                    this.$container.scrollLeft = scrollLeft;
                 }
             });
         }
@@ -1228,47 +1221,7 @@ export default class Gantt {
                 dx = e.currentTarget.scrollLeft - x_on_scroll_start;
             }
 
-            // Calculate current scroll position's upper text
-            this.current_date = date_utils.add(
-                this.gantt_start,
-                (e.currentTarget.scrollLeft / this.config.column_width) *
-                    this.config.step,
-                this.config.unit,
-            );
-
-            let current_upper = this.config.view_mode.upper_text(
-                this.current_date,
-                null,
-                this.options.language,
-            );
-            let $el = this.upperTexts.find(
-                (el) => el.textContent === current_upper,
-            );
-
-            // Recalculate for smoother experience
-            this.current_date = date_utils.add(
-                this.gantt_start,
-                ((e.currentTarget.scrollLeft + $el.clientWidth) /
-                    this.config.column_width) *
-                    this.config.step,
-                this.config.unit,
-            );
-            current_upper = this.config.view_mode.upper_text(
-                this.current_date,
-                null,
-                this.options.language,
-            );
-            $el = this.upperTexts.find(
-                (el) => el.textContent === current_upper,
-            );
-
-            if ($el !== this.$current) {
-                if (this.$current)
-                    this.$current.classList.remove('current-upper');
-
-                $el.classList.add('current-upper');
-                this.$current = $el;
-            }
+            this.update_current_upper();
 
             x_on_scroll_start = e.currentTarget.scrollLeft;
             let [min_start, max_start, max_end] =
@@ -1316,6 +1269,11 @@ export default class Gantt {
             if (!action_in_progress()) return;
             const dx = (e.offsetX || e.layerX) - x_on_start;
 
+            if (is_resizing_left) {
+                const { ox, owidth } = bars[0].$bar;
+                if (this.get_snap_position(dx, ox) >= owidth) return;
+            }
+
             bars.forEach((bar) => {
                 const $bar = bar.$bar;
                 $bar.finaldx = this.get_snap_position(dx, $bar.ox);
@@ -1361,7 +1319,6 @@ export default class Gantt {
             bars.forEach((bar) => {
                 const $bar = bar.$bar;
                 if (!$bar.finaldx) return;
-                bar.date_changed();
                 bar.compute_progress();
                 bar.set_action_completed();
             });
@@ -1574,17 +1531,8 @@ export default class Gantt {
     }
 
     getDateFromClick(event) {
-        const rect = this.$svg.getBoundingClientRect();
-        const x = event.clientX - rect.left;
-        const columns = this.lowerTexts;
-        if (!columns.length) return null;
-
-        const index = Math.floor(x / this.config.column_width);
-        const targetCell = columns[index];
-        if (!targetCell) return null;
-
-        const match = targetCell.className.match(/date_(\d{4}-\d{2}-\d{2})/);
-        return match ? match[1] : null;
+        const { left } = this.$svg.getBoundingClientRect();
+        return date_utils.to_string(this.date_at(event.clientX - left));
     }
 
     /**
