@@ -17,6 +17,11 @@ test('parses ISO times, with and without a zone', () => {
         date_utils.parse('2025-01-01T09:00:00+05:30').getTime(),
         Date.UTC(2025, 0, 1, 3, 30),
     );
+    for (const zone of ['Z', '+05:30', '-0500'])
+        assert.equal(
+            text(date_utils.parse(`2025-01-01T00:00:00${zone}`)),
+            '2025-01-01 00:00',
+        );
 });
 
 test('reads minutes as minutes and not as months', () => {

@@ -221,7 +221,7 @@ Task fields besides `id`, `name`, `start` and `end`:
 -   `whole_days`: with `datetime`, whether the bar runs through the last day. Without it, that is so when `start` and `end` are both at 00:00, except in Hour zoom.
 -   `values`: the row's own data, for `resource` and `moves_waiting`.
 -   `full_name`: the name in warnings about this row, such as "waits for ..."; else `name`.
--   `late_days`: a number above 0 shows "{0}d late". `overdue: true` shows "late" without a number. `late_status` is a text after it, such as "In progress".
+-   `late_days`: a number above 0 shows "{0}d late". `overdue: true` shows "late" without a number. `late_status` is a text after it, such as "In progress", on a row with `state: 'late'`.
 -   `waits_for_late`: the task this row waits for, when that task is late; shows "waits for ...".
 -   `notes`: more to show after the name, as `[[kind, text]]`. `kind` gives the colour: `'warning'` is amber, `''` is grey.
 -   `bad_dates`: the end is before the start. The timeline finds this itself when you leave it out.
@@ -315,7 +315,7 @@ Methods:
 
 To translate the timeline, give every text in `texts`. A text keeps its `{0}`, `{1}` places; the timeline fills them in.
 
-Methods the Frappe desk also uses. They are supported for integrations, so a rename breaks Frappe: `can_reach`, `check_move`, `clashes_of`, `dates_at`, `edge_date`, `focus_first`, `focus_task`, `focused_part`, `has_whole_days`, `notes_of`, `order_notes`, `preview_of`, `shown`, `shows_dates`, `without_preview`, `restore_focus`, `format`, `format_days`, `format_range`, `index_by_id`, `is_drawn`, `is_off`, `own_off`, `working_day`, `working_days`, `late_of`, `late_html`, `max_days`, `overlaps`, `preview`, `set_preview`, `render_waiting`, `report_visible`, `on_scroll`, `reveal`, `rows`, `show_bars_at`, `show_first_bar`, `show_row`, `show_loading`, `show_links`, `update_size`, `zoom`.
+Methods the Frappe desk also uses. They are supported for integrations, so a rename breaks Frappe: `can_reach`, `check_move`, `clashes_of`, `dates_at`, `edge_date`, `focus_first`, `focus_task`, `focused_part`, `has_whole_days`, `notes_of`, `order_notes`, `preview_of`, `shown`, `shows_dates`, `without_preview`, `restore_focus`, `format`, `format_days`, `format_range`, `index_by_id`, `is_drawn`, `is_off`, `own_off`, `working_day`, `working_days`, `late_of`, `late_html`, `late_status`, `max_days`, `overlaps`, `preview`, `set_preview`, `render_waiting`, `report_visible`, `on_scroll`, `reveal`, `rows`, `show_bars_at`, `show_first_bar`, `show_row`, `show_loading`, `show_links`, `update_size`, `zoom`.
 
 The classes `.gantt-columns-button` and `.es-button` (with `data-icon-button`) are also hooks for the Frappe desk.
 

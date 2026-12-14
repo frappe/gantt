@@ -92,7 +92,7 @@ export const DEFAULT_TEXTS = {
     state_done: 'Done',
     state_done_meaning: 'Finished',
     state_stopped: 'Stopped',
-    state_stopped_meaning: 'Cancelled, stopped or on hold',
+    state_stopped_meaning: 'Cancelled or stopped',
     add_on: 'Add {0} on {1}',
     add_on_date: 'Add on {0}',
     today: '{0} · Today',
@@ -541,7 +541,11 @@ export class Timeline {
             .filter((row) => row.type === 'task')
             .map((row) => row.task);
         // also those of closed groups: a save moves them too
-        this.keep_tasks([...new Set([...this.opts.tasks, ...this.tasks])]);
+        const by_id = [...this.opts.tasks, ...this.tasks].map((task) => [
+            String(task.id),
+            task,
+        ]);
+        this.keep_tasks([...new Map(by_id).values()]);
         this.refresh_preview();
         this.clashing = this.find_clashes();
         this.setup_rows();
@@ -2324,12 +2328,35 @@ export class Timeline {
     /** The first of its new dates that is a day off, unless it runs over those, as a leave does. */
     new_day_off(task, start, end) {
         if (!this.opts.keep_working_days) return null;
-        const day = (value) => value && String(value).slice(0, 10);
-        const saved = [day(task.start), day(task_end(task))];
+        const days = (from, to) => [
+            from && format_date(parse(from), DATE),
+            to && this.last_day(task, from, to),
+        ];
+        const saved = days(task.start, task_end(task));
         const own = this.own_off(task);
-        return [day(start), day(end)].find(
-            (date, i) => date !== saved[i] && this.is_off(date, own),
+        // the row's own notes name a leave
+        const on_leave = (date) =>
+            own?.some(
+                ({ from, to, label }) => label && from <= date && date <= to,
+            );
+        return days(start, end).find(
+            (date, i) =>
+                date &&
+                date !== saved[i] &&
+                this.is_off(date, own) &&
+                !on_leave(date),
         );
+    }
+
+    /** The day it ends on: one that ends at 00:00 does not touch that day. */
+    last_day(task, start, end) {
+        const last = parse(end);
+        const at_midnight =
+            !this.has_whole_days({ ...task, start, end }) &&
+            start &&
+            last > parse(start) &&
+            is_same(last, start_of(last, 'day'));
+        return format_date(at_midnight ? add_minutes(last, -1) : last, DATE);
     }
 
     move_notes(task, start, end) {
@@ -2582,13 +2609,16 @@ export class Timeline {
         );
     }
 
-    /** The holidays a moved bar passes decide its dates. Returns a promise while they load. */
+    /** The holidays a moved bar passes decide its dates, and a day off on one of them is told.
+     * Returns a promise while they load. */
     load_dragged_calendar(drag) {
-        if (drag.mode !== 'move' || drag.task.point || this.opts.datetime)
-            return null;
+        if (!this.opts.keep_working_days) return null;
         const { start, end } = this.dragged_dates(drag);
-        const dates = [start, end, drag.task.start, task_end(drag.task)].sort();
-        return this.opts.load_calendar?.(dates[0], dates[3]);
+        const days = [start, end, drag.task.start, task_end(drag.task)]
+            .filter(Boolean)
+            .map((date) => format_date(parse(date), DATE))
+            .sort();
+        return this.opts.load_calendar?.(days[0], days.at(-1));
     }
 
     dragged_dates(drag) {
@@ -3025,13 +3055,15 @@ export class Timeline {
     }
 
     /** Scrolls down to the first bar in the dates on screen, when the rows on screen have none
-     * and none of them is late: those tell it at the edge. */
+     * and none of them is late: those tell it at the edge. Not past a late row. */
     show_first_bar() {
         const { first, last } = this.rows_on_screen(true);
         const is_late = ({ task }) => task?.state === 'late';
         if (this.rows.slice(first, last).some(is_late)) return;
-        const index = this.bars_index();
-        if (index !== undefined) this.scroll_to_row(this.with_group(index));
+        const bar = this.bars_index();
+        if (bar === undefined) return;
+        const late = this.rows.slice(last, bar).findIndex(is_late);
+        this.scroll_to_row(this.with_group(late < 0 ? bar : last + late));
     }
 
     /** As `show_first_bar`, after a jump to a date. */

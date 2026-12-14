@@ -41,6 +41,8 @@ export default {
             return date;
         }
         if (typeof date === 'string') {
+            // midnight in a zone stands for the day, which is the same everywhere
+            date = date.replace(/T00:00(:00(\.0+)?)?(Z|[+-]\d{2}:?\d{2})$/, '');
             if (/T.*(Z|[+-]\d{2}:?\d{2})$/.test(date)) return new Date(date);
 
             let date_parts, time_parts;
