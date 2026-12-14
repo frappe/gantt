@@ -793,6 +793,17 @@
     color: var(--ink-gray-8, #171717);
 }
 
+/* a long Arabic or Hebrew name is cut at its end */
+.gantt-label.inside > bdi:first-child,
+.gantt-label.inside > s > bdi {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: top;
+    text-decoration: inherit;
+}
+
 .gantt-away {
     display: none;
 }

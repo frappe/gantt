@@ -169,8 +169,9 @@ function default_icon_html(name, size = 'sm') {
 
 const pad = (number) => String(number).padStart(2, '0');
 
+const has_end = (task) => Boolean(task.end) && is_valid(parse(task.end));
 /** A task with no end, or one that is no date, ends on its start. */
-const task_end = (task) => (is_valid(parse(task.end)) ? task.end : task.start);
+const task_end = (task) => (has_end(task) ? task.end : task.start);
 
 function is_known_locale(locale) {
     try {
@@ -949,7 +950,7 @@ export class Timeline {
 
     /** Whether the task has no end of its own: drags keep it without one. */
     has_no_end(task) {
-        return task.no_end ?? (!task.point && !is_valid(parse(task.end)));
+        return task.no_end ?? (!task.point && !has_end(task));
     }
 
     /** Whether the end is before the start: the bar is drawn at its start. */
@@ -2084,7 +2085,7 @@ export class Timeline {
             delta: 0,
             moved: false,
             label: el.parentElement.querySelector('.gantt-label'),
-            tasks: this.opts.tasks,
+            is_own: !this.opts.tasks.includes(task),
         };
         el.setPointerCapture(e.pointerId);
         el.addEventListener('pointermove', this.on_pointermove);
@@ -2286,10 +2287,10 @@ export class Timeline {
             ...this.hidden_tasks,
             ...others,
         ]) {
-            if (row.values?.[resource] !== value) continue;
             const id = String(row.id);
             if (skip.has(id)) continue;
             skip.add(id);
+            if (row.values?.[resource] !== value) continue;
             const other = this.shown(row);
             if (
                 other.start &&
@@ -2732,8 +2733,8 @@ export class Timeline {
                 () => !this.destroyed && this.drop(drag, true),
                 () => !this.destroyed && this.render_late(),
             );
-        // the app gave new rows during the drag
-        if (this.opts.tasks !== drag.tasks) {
+        // the app can have given new rows during the drag; those of its `get_rows` stay
+        if (!drag.is_own) {
             const id = String(drag.task.id);
             drag.task =
                 this.opts.tasks.find((task) => String(task.id) === id) ||

@@ -152,22 +152,15 @@ export default class Gantt {
                     return false;
                 }
 
-                // from midnight in a zone to an hour is a time, not whole days
                 const has_hours =
-                    typeof task.end !== 'string' &&
+                    (task.end === undefined || task.end === task._made_end) &&
                     /\d(h|min|ms|s)/.test(task.duration);
-                const has_times =
-                    has_hours ||
-                    [task.start, task.end].some(
-                        (date) => date && !date_utils.is_whole_day(date),
-                    );
-                const parse = (date) =>
-                    has_times
-                        ? date_utils.parse_moment(date)
-                        : date_utils.parse(date);
-                task._start = parse(task.start);
                 if (task.end === undefined && task.duration !== undefined) {
-                    task.end = task._start;
+                    [task.end] = date_utils.read_dates(
+                        task.start,
+                        task.start,
+                        has_hours,
+                    );
                     let durations = task.duration.split(' ');
 
                     durations.forEach((tmpDuration) => {
@@ -175,12 +168,19 @@ export default class Gantt {
                             date_utils.parse_duration(tmpDuration);
                         task.end = date_utils.add(task.end, duration, scale);
                     });
+                    task._made_end = task.end;
                 }
                 if (!task.end) {
                     console.error(`task "${task.id}" doesn't have an end date`);
                     return false;
                 }
-                task._end = parse(task.end);
+                const [start, end, is_day] = date_utils.read_dates(
+                    task.start,
+                    task.end,
+                    has_hours,
+                );
+                task._start = start;
+                task._end = end;
                 if (isNaN(task._start) || isNaN(task._end)) {
                     console.error(`task "${task.id}" has an invalid date`);
                     return false;
@@ -204,17 +204,9 @@ export default class Gantt {
                     return false;
                 }
 
-                // if hours is not set, assume the last day is full day
+                // the last day is a full day
                 // e.g: 2018-09-09 becomes 2018-09-09 23:59:59
-                const task_end_values = date_utils.get_date_values(task._end);
-                const is_exact =
-                    has_hours || (has_times && date_utils.has_zone(task.end));
-                if (
-                    !is_exact &&
-                    task_end_values.slice(3).every((d) => d === 0)
-                ) {
-                    task._end = date_utils.add(task._end, 24, 'hour');
-                }
+                if (is_day) task._end = date_utils.add(task._end, 24, 'hour');
 
                 // dependencies
                 if (

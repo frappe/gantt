@@ -24,19 +24,39 @@ test('parses ISO times, with and without a zone', () => {
         );
 });
 
-test('midnight in a zone beside a time is an exact moment', () => {
-    assert.equal(date_utils.is_whole_day('2025-01-01T00:00:00Z'), true);
-    assert.equal(date_utils.is_whole_day('2025-01-01'), true);
-    assert.equal(date_utils.is_whole_day('2025-01-01T04:00:00Z'), false);
-    for (const moment of [
-        '2025-01-01T00:00:00Z',
-        '2025-01-01 00:00:00+00',
-        '2025-01-01T05:30:00+0530',
+test('midnight in a zone is a day, or a moment when hours follow it', () => {
+    const read = (...dates) => date_utils.read_dates(...dates);
+    const hour = Date.UTC(2025, 0, 1);
+    assert.equal(
+        read('2025-01-01T00:00:00Z', '2025-01-01T04:00:00Z')[0].getTime(),
+        hour,
+    );
+    assert.equal(
+        read('2025-01-01 00:00:00+00', '2025-01-01 04:00:00+00')[0].getTime(),
+        hour,
+    );
+    for (const end of [
+        '2025-01-05T00:00:00Z',
+        '2025-01-05T23:59:59.999Z',
+        '2025-01-05',
     ])
-        assert.equal(
-            date_utils.parse_moment(moment).getTime(),
-            Date.UTC(2025, 0, 1),
+        assert.deepEqual(
+            read('2025-01-01T00:00:00Z', end).slice(0, 2).map(text),
+            ['2025-01-01 00:00', '2025-01-05 00:00'],
         );
+});
+
+test('a due day never ends before the start, in any zone', () => {
+    for (const [start, end] of [
+        ['2025-01-01T09:00:00Z', '2025-01-01T00:00:00Z'],
+        ['2025-01-01T20:00:00Z', '2025-01-01'],
+        ['2025-01-01', '2025-01-01T03:00:00Z'],
+    ]) {
+        const [from, to] = date_utils.read_dates(start, end);
+        assert.ok(
+            date_utils.start_of(to, 'day') >= date_utils.start_of(from, 'day'),
+        );
+    }
 });
 
 test('reads minutes as minutes and not as months', () => {

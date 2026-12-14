@@ -19,27 +19,52 @@ const WITH_ZONE = new RegExp(
     `^(\\d{4}-\\d{2}-\\d{2})[T ](\\d{2}:\\d{2}.*?)${ZONE}`,
 );
 const ZONED_MIDNIGHT = new RegExp(`[T ]00:00(:00(\\.0+)?)?${ZONE}`);
+const ZONED_DAY_END = new RegExp(`[T ]23:59(:59(\\.\\d+)?)?${ZONE}`);
 
 export default {
-    /** Whether it has no time, or is at midnight. */
-    is_whole_day(date) {
-        if (date instanceof Date)
-            return Number(date) === Number(this.start_of(date, 'day'));
-        return (
-            typeof date === 'string' &&
-            /^\d+(-\d+)*([T ]00:00(:00(\.0+)?)?)?$/.test(
-                date.replace(ZONED_MIDNIGHT, ''),
-            )
-        );
+    /**
+     * The start and end of a task as Dates, and whether the end is a whole day: it is without a
+     * time, or at midnight in any zone. So is a start at midnight in a zone, unless hours follow it.
+     */
+    read_dates(start, end, has_hours) {
+        const is_zoned_day =
+            typeof start === 'string' && ZONED_MIDNIGHT.test(start);
+        if (is_zoned_day && typeof end === 'string')
+            end = end.replace(ZONED_DAY_END, '');
+        const is_moment =
+            is_zoned_day && (has_hours || this.is_exact_time(end));
+        const from = is_moment ? this.parse_moment(start) : this.parse(start);
+        const to = this.parse(end);
+        if (isNaN(from) || isNaN(to)) return [from, to, false];
+        // in the browser's zone a time can fall on the day after or before the one written
+        const written = (date) =>
+            date instanceof Date
+                ? this.start_of(date, 'day')
+                : this.parse(date.split(/[ T]/)[0]);
+        if (
+            this.start_of(to, 'day') < this.start_of(from, 'day') &&
+            written(start) <= written(end)
+        )
+            return [from, this.start_of(from, 'day'), true];
+        const is_day =
+            !has_hours &&
+            !this.is_exact_time(end) &&
+            Number(to) === Number(this.start_of(to, 'day'));
+        return [from, to, is_day];
     },
-    has_zone(date) {
-        return typeof date === 'string' && WITH_ZONE.test(date);
+    /** Whether it is a time, and not the start or the last second of a day. */
+    is_exact_time(date) {
+        if (date instanceof Date) {
+            const seconds =
+                (date.getHours() * 60 + date.getMinutes()) * 60 +
+                date.getSeconds();
+            return seconds > 0 && seconds < 24 * 60 * 60 - 1;
+        }
+        return WITH_ZONE.test(date) && !ZONED_MIDNIGHT.test(date);
     },
-    /** The exact moment of a text with a time zone, else its date and time as written. */
+    /** The exact moment of a text with a time zone. */
     parse_moment(date) {
-        const [, day, time, hours, minutes = '00'] =
-            (typeof date === 'string' && WITH_ZONE.exec(date)) || [];
-        if (!day) return this.parse(date);
+        const [, day, time, hours, minutes = '00'] = WITH_ZONE.exec(date);
         return new Date(`${day}T${time}${hours ? `${hours}:${minutes}` : 'Z'}`);
     },
     parse_duration(duration) {

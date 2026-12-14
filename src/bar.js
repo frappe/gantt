@@ -194,33 +194,12 @@ export default class Bar {
 
     calculate_progress_width() {
         const width = this.$bar.getWidth();
-        const ignored_end = this.x + width;
-        const total_ignored_area =
-            this.gantt.config.ignored_positions.reduce((acc, val) => {
-                return acc + (val >= this.x && val < ignored_end);
-            }, 0) * this.gantt.config.column_width;
-        let progress_width =
-            ((width - total_ignored_area) * this.task.progress) / 100;
-        const progress_end = this.x + progress_width;
-        const total_ignored_progress =
-            this.gantt.config.ignored_positions.reduce((acc, val) => {
-                return acc + (val >= this.x && val < progress_end);
-            }, 0) * this.gantt.config.column_width;
-
-        progress_width += total_ignored_progress;
-
-        let ignored_regions = this.gantt.get_ignored_region(
-            this.x + progress_width,
+        const worked = width - this.ignored_width(width);
+        this.progress_width = this.ignored_parts(width).reduce(
+            (end, [from, to]) => (from < end ? end + to - from : end),
+            (worked * this.task.progress) / 100,
         );
-
-        while (ignored_regions.length) {
-            progress_width += this.gantt.config.column_width;
-            ignored_regions = this.gantt.get_ignored_region(
-                this.x + progress_width,
-            );
-        }
-        this.progress_width = progress_width;
-        return progress_width;
+        return this.progress_width;
     }
 
     draw_label() {
@@ -529,7 +508,10 @@ export default class Bar {
         this.gantt.trigger_event('date_change', [
             this.task,
             new_start_date,
-            date_utils.add(new_end_date, -1, 'second'),
+            // an end given back from here is already a second short
+            new_end_date.getSeconds() === 59
+                ? new_end_date
+                : date_utils.add(new_end_date, -1, 'second'),
         ]);
     }
 
@@ -589,19 +571,25 @@ export default class Bar {
 
     /** How much of the first `width` of the bar lies on ignored days. */
     ignored_width(width) {
+        return this.ignored_parts(width).reduce(
+            (sum, [from, to]) => sum + to - from,
+            0,
+        );
+    }
+
+    /** The ignored days in the first `width` of the bar, as [from, to] from its start. */
+    ignored_parts(width) {
         const { unit, step, column_width, ignored_positions } =
             this.gantt.config;
         const day =
             (date_utils.convert_scales('1d', unit) / step) * column_width;
-        return ignored_positions.reduce(
-            (sum, x) =>
-                sum +
-                Math.max(
-                    0,
-                    Math.min(x + day, this.x + width) - Math.max(x, this.x),
-                ),
-            0,
-        );
+        const left = this.$bar.getX();
+        return ignored_positions
+            .map((x) => [
+                Math.max(0, x - left),
+                Math.min(width, x + day - left),
+            ])
+            .filter(([from, to]) => from < to);
     }
 
     compute_expected_progress() {
