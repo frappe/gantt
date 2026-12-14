@@ -68,6 +68,8 @@
     overflow-anchor: none;
     direction: ltr;
     container-type: inline-size;
+    /* what gets the focus is not under the header */
+    scroll-padding-top: var(--gantt-head-height, 48px);
 }
 
 .gantt-canvas {
@@ -103,6 +105,7 @@
     font-size: var(--text-sm, 13px);
     font-weight: var(--font-weight-regular, 420);
     letter-spacing: 0.02em;
+    text-align: start;
 }
 
 .gantt-name-label {
@@ -118,8 +121,10 @@
 }
 
 @media (min-width: 768px) {
-    .gantt-timeline.has-columns {
-        --gantt-name-width: calc(240px + var(--gantt-columns-width));
+    .gantt-timeline-host.has-columns > * {
+        --gantt-name-width: calc(
+            var(--gantt-title-width, 240px) + var(--gantt-columns-width)
+        );
     }
 }
 
@@ -159,10 +164,11 @@
     min-width: 0;
 }
 
-/* under the columns button */
-.gantt-cell-end {
-    flex-shrink: 0;
-    width: 24px;
+/* a long Arabic or Hebrew name is cut at its end, not its start */
+.gantt-name > .ellipsis,
+.gantt-edge > .ellipsis {
+    text-align: left;
+    unicode-bidi: plaintext;
 }
 
 .gantt-cell-empty {
@@ -318,18 +324,21 @@
 .gantt-bar {
     position: absolute;
     z-index: 1;
-    top: calc(var(--spacing, 0.25rem) * 2);
+    top: calc((var(--gantt-row-height, 40px) - 24px) / 2);
     height: 24px;
     overflow: hidden;
-    border: 1px solid var(--outline-gray-3, #c7c7c7);
+    border: 1px solid var(--outline-gray-4, #999999);
     border-radius: var(--radius-sm, 4px);
-    background: var(--surface-gray-2, #f3f3f3);
+    background: var(--surface-gray-4, #e2e2e2);
     cursor: pointer;
 }
 
 .gantt-bar-progress {
     height: 100%;
-    background: var(--surface-gray-4, #e2e2e2);
+    /* the line shows where the done part ends, as its colour is close to the rest */
+    border-right: 1px solid;
+    border-color: inherit;
+    background: var(--surface-gray-5, #c7c7c7);
 }
 
 .gantt-point {
@@ -347,8 +356,9 @@
 .gantt-label {
     z-index: 2;
     position: absolute;
-    top: 50%;
-    transform: translateY(-50%);
+    /* a transform by part of a pixel leaves dots of text on some screens */
+    top: calc(50% - 10px);
+    line-height: 20px;
     white-space: nowrap;
     unicode-bidi: plaintext;
     cursor: pointer;
@@ -386,6 +396,20 @@
     font-size: var(--text-xs, 12px);
     font-weight: var(--font-weight-regular, 420);
     letter-spacing: 0.02em;
+}
+
+/* without room for all, a long note is cut before the name, and how late it is stays */
+.gantt-edge .gantt-note {
+    /* so much that the name gives nothing: a part of a pixel already cuts it */
+    flex-shrink: 1000000;
+    min-width: 48px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.gantt-edge .gantt-note.late {
+    flex-shrink: 0;
+    min-width: 0;
 }
 
 .gantt-edge[hidden] {
@@ -432,8 +456,11 @@
 }
 
 /* over the dates, at the bottom */
-.gantt-rows-hint.es-button,
-.gantt-rows-hint.gantt-button {
+.gantt-timeline-host > .gantt-rows-hint[hidden] {
+    display: none;
+}
+
+.gantt-timeline-host > .gantt-rows-hint {
     position: absolute;
     bottom: var(--padding-md, 15px);
     left: calc(
@@ -524,7 +551,16 @@
 
 /* a long move note wraps rather than runs off the view */
 .gantt-timeline.dragging .gantt-label.dragged {
+    /* as wide as it can be also where the dates end */
+    width: max-content;
     white-space: normal;
+    background: var(--gantt-label-halo);
+}
+
+/* under that note, also in the rows after it */
+.gantt-timeline.dragging .gantt-label:not(.dragged),
+.gantt-timeline.dragging .gantt-edge {
+    z-index: 1;
 }
 
 /*!rtl:end:ignore:gantt-timeline*/
@@ -539,12 +575,12 @@
 }
 
 .gantt-bar.tone-blue {
-    border-color: var(--outline-blue-2, #d1eaff);
-    background: var(--surface-blue-2, #e6f4ff);
+    border-color: var(--outline-blue-5, #0d8ef8);
+    background: var(--surface-blue-4, #b5ddfd);
 }
 
 .gantt-bar.tone-blue > .gantt-bar-progress {
-    background: var(--surface-blue-3, #d1eaff);
+    background: var(--surface-blue-5, #61afef);
 }
 
 .gantt-point.tone-blue {
@@ -552,12 +588,12 @@
 }
 
 .gantt-bar.tone-green {
-    border-color: var(--outline-green-2, #bdefcc);
-    background: var(--surface-green-2, #e4faeb);
+    border-color: var(--outline-green-5, #43ac79);
+    background: var(--surface-green-4, #a8e6be);
 }
 
 .gantt-bar.tone-green > .gantt-bar-progress {
-    background: var(--surface-green-3, #bdefcc);
+    background: var(--surface-green-5, #7edaa1);
 }
 
 .gantt-point.tone-green {
@@ -565,12 +601,12 @@
 }
 
 .gantt-bar.tone-amber {
-    border-color: var(--outline-amber-2, #f6eac0);
-    background: var(--surface-amber-2, #fff4d3);
+    border-color: var(--outline-amber-5, #df9311);
+    background: var(--surface-amber-4, #f3e3b4);
 }
 
 .gantt-bar.tone-amber > .gantt-bar-progress {
-    background: var(--surface-amber-3, #f6eac0);
+    background: var(--surface-amber-5, #f4cd80);
 }
 
 .gantt-point.tone-amber {
@@ -578,16 +614,21 @@
 }
 
 .gantt-bar.tone-red {
-    border-color: var(--outline-red-2, #ffd8d8);
-    background: var(--surface-red-2, #ffe7e7);
+    border-color: var(--outline-red-5, #e03434);
+    background: var(--surface-red-4, #fdc2c2);
 }
 
 .gantt-bar.tone-red > .gantt-bar-progress {
-    background: var(--surface-red-3, #ffd8d8);
+    background: var(--surface-red-5, #f79596);
 }
 
 .gantt-point.tone-red {
     background: var(--surface-red-7, #ce2c2c);
+}
+
+.gantt-bar.state-stopped {
+    border-color: var(--outline-gray-3, #c7c7c7);
+    background: var(--surface-gray-2, #f3f3f3);
 }
 
 .gantt-bar.state-draft {
@@ -606,7 +647,7 @@
     border-color: var(--gantt-bar-color);
     background: color-mix(
         in srgb,
-        var(--gantt-bar-color) 18%,
+        var(--gantt-bar-color) 30%,
         var(--bg-color, #fff)
     );
 }
@@ -614,7 +655,7 @@
 .gantt-bar[class*=' color-'] > .gantt-bar-progress {
     background: color-mix(
         in srgb,
-        var(--gantt-bar-color) 40%,
+        var(--gantt-bar-color) 60%,
         var(--bg-color, #fff)
     );
 }
@@ -637,6 +678,12 @@
 
 .gantt-note.late {
     color: var(--ink-red-7, #ce2c2c);
+}
+
+/* red can't be read on a red bar */
+.gantt-label.inside .gantt-note.late {
+    color: inherit;
+    font-weight: var(--font-weight-medium, 500);
 }
 
 .gantt-note.warning {
@@ -666,6 +713,8 @@
     align-items: center;
     gap: var(--padding-xs, 5px);
     min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
     font-size: var(--text-base, 14px);
     font-weight: var(--font-weight-medium, 500);
     letter-spacing: 0.015em;
@@ -673,6 +722,11 @@
 
 .gantt-group-count {
     flex-shrink: 0;
+    /* the name stays readable beside long notes */
+    max-width: 65%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: var(--ink-gray-5, #7c7c7c);
     font-variant-numeric: tabular-nums;
     font-size: var(--text-sm, 13px);
@@ -737,6 +791,10 @@
     color: var(--ink-gray-8, #171717);
 }
 
+.gantt-away {
+    display: none;
+}
+
 @media (max-width: 767.98px) {
     .gantt-timeline-host {
         --gantt-name-width: 0px;
@@ -756,45 +814,75 @@
         border-right: 0;
     }
 
+    .gantt-group-count {
+        max-width: none;
+    }
+
+    .gantt-group-count > .gantt-away {
+        display: inline;
+    }
+
+    /* the name and its notes take the room */
+    .gantt-rollup-dates {
+        display: none;
+    }
+
     .gantt-more-row .gantt-name {
         padding-left: var(--padding-md, 15px);
+    }
+
+    /* its dates start at the screen's edge, under the name, as in the other rows */
+    .gantt-group-row > .gantt-lane,
+    .gantt-more-row > .gantt-lane {
+        position: absolute;
+        inset: 0 auto 0 0;
     }
 
     .gantt-loading[data-side='earlier'] {
         left: calc(var(--spacing, 0.25rem) * 2);
     }
-
-    /* a long name leaves room for its date and late note */
-    .gantt-edge {
-        max-width: calc(100vw - 48px);
-    }
-
-    .gantt-edge .ellipsis {
-        flex-shrink: 0;
-        max-width: 50%;
-    }
-
-    .gantt-edge .gantt-note {
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
 }
 
 /*!rtl:end:ignore:gantt-phone*/
 
+/*!rtl:begin:ignore:gantt-ghost*/
 .gantt-ghost {
     position: absolute;
-    top: calc(var(--spacing, 0.25rem) * 2);
+    top: calc((var(--gantt-row-height, 40px) - 24px) / 2);
     height: 24px;
     border: 1px dashed var(--outline-gray-4, #999999);
     border-radius: var(--radius-sm, 4px);
     pointer-events: none;
 }
 
-.gantt-ghost.pushed {
-    border-color: var(--outline-amber-3, #f3e3b4);
-    background: var(--surface-amber-1, #fdf8ed);
+.gantt-ghost-point {
+    position: absolute;
+    top: 50%;
+    width: 12px;
+    height: 12px;
+    border: 1px dashed var(--outline-gray-4, #999999);
+    border-radius: 2px;
+    transform: translate(-50%, -50%) rotate(45deg);
+    pointer-events: none;
+}
+
+.gantt-ghost.pushed,
+.gantt-ghost-point.pushed {
+    /* over the bar it leaves */
+    z-index: 1;
+    border-color: var(--outline-amber-6, #ca7e0c);
+    background: color-mix(
+        in srgb,
+        var(--surface-amber-2, #fff4d3) 70%,
+        transparent
+    );
+}
+
+/*!rtl:end:ignore:gantt-ghost*/
+
+.gantt-bar.leaving,
+.gantt-point.leaving {
+    opacity: 0.4;
 }
 
 .gantt-name:focus-visible,
@@ -904,6 +992,8 @@
 .gantt-rollup-dates {
     position: absolute;
     top: 50%;
+    z-index: 1;
+    background: var(--gantt-label-halo);
     color: var(--ink-gray-5, #7c7c7c);
     white-space: nowrap;
     transform: translateY(-50%);

@@ -6,9 +6,17 @@ const MINUTE = 'minute';
 const SECOND = 'second';
 const MILLISECOND = 'millisecond';
 
+const MS_PER = {
+    [DAY]: 24 * 60 * 60 * 1000,
+    [HOUR]: 60 * 60 * 1000,
+    [MINUTE]: 60 * 1000,
+    [SECOND]: 1000,
+    [MILLISECOND]: 1,
+};
+
 export default {
     parse_duration(duration) {
-        const regex = /([0-9]+)(y|m|d|h|min|s|ms)/gm;
+        const regex = /([0-9]+)(y|min|ms|m|d|h|s)/gm;
         const matches = regex.exec(duration);
         if (matches !== null) {
             if (matches[2] === 'y') {
@@ -33,8 +41,10 @@ export default {
             return date;
         }
         if (typeof date === 'string') {
+            if (/T.*(Z|[+-]\d{2}:?\d{2})$/.test(date)) return new Date(date);
+
             let date_parts, time_parts;
-            const parts = date.split(' ');
+            const parts = date.split(/[ T]/);
             date_parts = parts[0]
                 .split(date_separator)
                 .map((val) => parseInt(val, 10));
@@ -126,51 +136,47 @@ export default {
     },
 
     diff(date_a, date_b, scale = 'day') {
-        let milliseconds, seconds, hours, minutes, days, months, years;
-
-        milliseconds =
-            date_a -
-            date_b +
-            (date_b.getTimezoneOffset() - date_a.getTimezoneOffset()) * 60000;
-        seconds = milliseconds / 1000;
-        minutes = seconds / 60;
-        hours = minutes / 60;
-        days = hours / 24;
-        // Calculate months across years
-        let yearDiff = date_a.getFullYear() - date_b.getFullYear();
-        let monthDiff = date_a.getMonth() - date_b.getMonth();
-        // calculate extra
-        monthDiff += date_a.getDate() / 31;
-
-        /* If monthDiff is negative, date_b is in an earlier month than
-        date_a and thus subtracted from the year difference in months */
-        months = yearDiff * 12 + monthDiff;
-        /* If date_a's (e.g. march 1st) day of the month is smaller than date_b (e.g. february 28th),
-        adjust the month difference */
-        if (date_a.getDate() < date_b.getDate()) {
-            months--;
-        }
-
-        // Calculate years based on actual months
-        years = months / 12;
-
-        if (!scale.endsWith('s')) {
-            scale += 's';
-        }
-
+        scale = scale.replace(/s$/, '');
         return (
             Math.round(
-                {
-                    milliseconds,
-                    seconds,
-                    minutes,
-                    hours,
-                    days,
-                    months,
-                    years,
-                }[scale] * 100,
+                (this.to_units(date_a, scale) - this.to_units(date_b, scale)) *
+                    100,
             ) / 100
         );
+    },
+
+    // A day is always 24 hours here, also on the days the clocks change.
+    to_units(date, scale) {
+        const wall_ms = Date.UTC(...this.get_date_values(date));
+        if (scale !== MONTH && scale !== YEAR) {
+            return wall_ms / MS_PER[scale];
+        }
+        const start = this.start_of(date, scale);
+        const days =
+            (wall_ms - Date.UTC(...this.get_date_values(start))) / MS_PER[DAY];
+        return scale === MONTH
+            ? date.getFullYear() * 12 +
+                  date.getMonth() +
+                  days / this.get_days_in_month(date)
+            : date.getFullYear() + days / this.get_days_in_year(date);
+    },
+
+    // The inverse of `to_units`. Months and years give whole days.
+    from_units(units, scale) {
+        if (scale === MONTH || scale === YEAR) {
+            const whole = Math.floor(units);
+            const start =
+                scale === MONTH
+                    ? new Date(Math.floor(whole / 12), whole % 12, 1)
+                    : new Date(whole, 0, 1);
+            const length =
+                scale === MONTH
+                    ? this.get_days_in_month(start)
+                    : this.get_days_in_year(start);
+            return this.add(start, Math.round((units - whole) * length), DAY);
+        }
+        const seconds = Math.round((units * MS_PER[scale]) / 1000);
+        return new Date(...this.get_utc_date_values(new Date(seconds * 1000)));
     },
 
     today() {

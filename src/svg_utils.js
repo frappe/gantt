@@ -12,6 +12,9 @@ export function createSVG(tag, attrs) {
             parent.appendChild(elem);
         } else if (attr === 'innerHTML') {
             elem.innerHTML = attrs.innerHTML;
+        } else if (attr === 'style') {
+            // a style attribute is blocked by a strict content security policy
+            elem.style.cssText = attrs.style;
         } else if (attr === 'clipPath') {
             elem.setAttribute('clip-path', 'url(#' + attrs[attr] + ')');
         } else {

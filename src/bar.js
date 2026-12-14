@@ -12,11 +12,7 @@ export default class Bar {
     refresh() {
         this.bar_group.innerHTML = '';
         this.handle_group.innerHTML = '';
-        if (this.task.custom_class) {
-            this.group.classList.add(this.task.custom_class);
-        } else {
-            this.group.classList = ['bar-wrapper'];
-        }
+        this.group.setAttribute('class', this.get_wrapper_class());
 
         this.prepare_values();
         this.draw();
@@ -32,9 +28,7 @@ export default class Bar {
 
     prepare_wrappers() {
         this.group = createSVG('g', {
-            class:
-                'bar-wrapper' +
-                (this.task.custom_class ? ' ' + this.task.custom_class : ''),
+            class: this.get_wrapper_class(),
             'data-id': this.task.id,
         });
         this.bar_group = createSVG('g', {
@@ -45,6 +39,13 @@ export default class Bar {
             class: 'handle-group',
             append_to: this.group,
         });
+    }
+
+    get_wrapper_class() {
+        return ['bar-wrapper', this.task.custom_class]
+            .flat()
+            .filter(Boolean)
+            .join(' ');
     }
 
     prepare_values() {
@@ -96,7 +97,7 @@ export default class Bar {
     prepare_expected_progress_values() {
         this.compute_expected_progress();
         this.expected_progress_width =
-            this.gantt.options.column_width *
+            this.gantt.config.column_width *
                 this.duration *
                 (this.expected_progress / 100) || 0;
     }
@@ -174,19 +175,10 @@ export default class Bar {
         });
         if (this.task.color_progress)
             this.$bar_progress.style.fill = this.task.color_progress;
-        const x =
-            (date_utils.diff(
-                this.task._start,
-                this.gantt.gantt_start,
-                this.gantt.config.unit,
-            ) /
-                this.gantt.config.step) *
-            this.gantt.config.column_width;
-
         let $date_highlight = this.gantt.create_el({
             classes: `date-range-highlight hide highlight-${this.task.id}`,
             width: this.width,
-            left: x,
+            left: this.x,
         });
         this.$date_highlight = $date_highlight;
         this.gantt.$lower_header.prepend(this.$date_highlight);
@@ -333,9 +325,19 @@ export default class Bar {
             this.handles.push(this.$handle_progress);
         }
 
+        this.hide_covering_handles();
         for (let handle of this.handles) {
             $.on(handle, 'mouseenter', () => handle.classList.add('active'));
             $.on(handle, 'mouseleave', () => handle.classList.remove('active'));
+        }
+    }
+
+    // On a bar of a few hours in Day view, the handles would cover all there is to drag.
+    hide_covering_handles() {
+        const width = this.$bar.getWidth();
+        for (const handle of this.handles) {
+            const min_width = handle === this.$handle_progress ? 15 : 6;
+            handle.style.display = width < min_width ? 'none' : '';
         }
     }
 
@@ -436,11 +438,12 @@ export default class Bar {
 
     update_bar_position({ x = null, width = null }) {
         const bar = this.$bar;
+        if (width !== null && width <= 0) return;
 
         if (x) {
-            const xs = this.task.dependencies.map((dep) => {
-                return this.gantt.get_bar(dep).$bar.getX();
-            });
+            const xs = this.task.dependencies
+                .map((dep) => this.gantt.get_bar(dep)?.$bar.getX())
+                .filter((x) => x !== undefined);
             const valid_x = xs.reduce((prev, curr) => {
                 return prev && x >= curr;
             }, true);
@@ -454,10 +457,10 @@ export default class Bar {
             this.$date_highlight.style.width = width + 'px';
         }
 
+        this.date_changed({ moved: width === null, start_moved: x !== null });
+        this.compute_duration();
         this.update_label_position();
         this.update_handle_position();
-        this.date_changed();
-        this.compute_duration();
 
         if (this.gantt.options.show_expected_progress) {
             this.update_expected_progressbar_position();
@@ -501,9 +504,10 @@ export default class Bar {
         }
     }
 
-    date_changed() {
+    date_changed(change) {
         let changed = false;
-        const { new_start_date, new_end_date } = this.compute_start_end_date();
+        const { new_start_date, new_end_date } =
+            this.compute_start_end_date(change);
         if (Number(this.task._start) !== Number(new_start_date)) {
             changed = true;
             this.task._start = new_start_date;
@@ -536,23 +540,34 @@ export default class Bar {
         setTimeout(() => (this.action_completed = false), 1000);
     }
 
-    compute_start_end_date() {
+    // Only the dates that were dragged change: a move keeps the length of the task.
+    compute_start_end_date({ moved, start_moved }) {
         const bar = this.$bar;
-        const x_in_units = bar.getX() / this.gantt.config.column_width;
-        let new_start_date = date_utils.add(
-            this.gantt.gantt_start,
-            x_in_units * this.gantt.config.step,
-            this.gantt.config.unit,
-        );
+        const shifted = (date, from_x, to_x) =>
+            date_utils.from_units(
+                date_utils.to_units(date, 'second') +
+                    date_utils.to_units(this.gantt.date_at(to_x), 'second') -
+                    date_utils.to_units(this.gantt.date_at(from_x), 'second'),
+                'second',
+            );
+        const start_x = this.gantt.x_of(this.task._start);
+        const end_x = this.gantt.x_of(this.task._end);
+        const { _start, _end } = this.task;
 
-        const width_in_units = bar.getWidth() / this.gantt.config.column_width;
-        const new_end_date = date_utils.add(
-            new_start_date,
-            width_in_units * this.gantt.config.step,
-            this.gantt.config.unit,
-        );
-
-        return { new_start_date, new_end_date };
+        if (moved) {
+            return {
+                new_start_date: shifted(_start, start_x, bar.getX()),
+                new_end_date: shifted(_end, start_x, bar.getX()),
+            };
+        }
+        return {
+            new_start_date: start_moved
+                ? shifted(_start, start_x, bar.getX())
+                : _start,
+            new_end_date: start_moved
+                ? _end
+                : shifted(_end, end_x, bar.getEndX()),
+        };
     }
 
     compute_progress() {
@@ -573,50 +588,18 @@ export default class Bar {
     }
 
     compute_expected_progress() {
+        const { unit, step } = this.gantt.config;
+        const passed =
+            (date_utils.to_units(date_utils.today(), unit) -
+                date_utils.to_units(this.task._start, unit)) /
+            step;
         this.expected_progress =
-            date_utils.diff(date_utils.today(), this.task._start, 'hour') /
-            this.gantt.config.step;
-        this.expected_progress =
-            ((this.expected_progress < this.duration
-                ? this.expected_progress
-                : this.duration) *
-                100) /
+            (Math.min(Math.max(passed, 0), this.duration) * 100) /
             this.duration;
     }
 
     compute_x() {
-        const { column_width } = this.gantt.config;
-        const task_start = this.task._start;
-        const gantt_start = this.gantt.gantt_start;
-
-        const diff =
-            date_utils.diff(task_start, gantt_start, this.gantt.config.unit) /
-            this.gantt.config.step;
-
-        let x = diff * column_width;
-
-        /* Since the column width is based on 30,
-        we count the month-difference, multiply it by 30 for a "pseudo-month"
-        and then add the days in the month, making sure the number does not exceed 29
-        so it is within the column */
-
-        // if (this.gantt.view_is('Month')) {
-        //     const diffDaysBasedOn30DayMonths =
-        //         date_utils.diff(task_start, gantt_start, 'month') * 30;
-        //     const dayInMonth = Math.min(
-        //         29,
-        //         date_utils.format(
-        //             task_start,
-        //             'DD',
-        //             this.gantt.options.language,
-        //         ),
-        //     );
-        //     const diff = diffDaysBasedOn30DayMonths + dayInMonth;
-
-        //     x = (diff * column_width) / 30;
-        // }
-
-        this.x = x;
+        this.x = this.gantt.x_of(this.task._start);
     }
 
     compute_y() {
@@ -629,7 +612,6 @@ export default class Bar {
     compute_duration() {
         let actual_duration_in_days = 0,
             duration_in_days = 0;
-        // console.log(this.task._start, this.task._end);
         for (
             let d = new Date(this.task._start);
             d < this.task._end;
@@ -649,19 +631,16 @@ export default class Bar {
         this.task.actual_duration = actual_duration_in_days;
         this.task.ignored_duration = duration_in_days - actual_duration_in_days;
 
+        const { unit, step } = this.gantt.config;
         this.duration =
-            date_utils.convert_scales(
-                duration_in_days + 'd',
-                this.gantt.config.unit,
-            ) / this.gantt.config.step;
-
-        this.actual_duration_raw =
-            date_utils.convert_scales(
-                actual_duration_in_days + 'd',
-                this.gantt.config.unit,
-            ) / this.gantt.config.step;
-
-        this.ignored_duration_raw = this.duration - this.actual_duration_raw;
+            Math.max(
+                date_utils.to_units(this.task._end, unit) -
+                    date_utils.to_units(this.task._start, unit),
+                0,
+            ) / step;
+        this.ignored_duration_raw =
+            date_utils.convert_scales(this.task.ignored_duration + 'd', unit) /
+            step;
     }
 
     update_attr(element, attr, value) {
@@ -679,7 +658,7 @@ export default class Bar {
         this.$expected_bar_progress.setAttribute(
             'width',
             this.gantt.config.column_width *
-                this.actual_duration_raw *
+                this.duration *
                 (this.expected_progress / 100) || 0,
         );
     }
@@ -736,12 +715,13 @@ export default class Bar {
         const bar = this.$bar;
         this.handle_group
             .querySelector('.handle.left')
-            .setAttribute('x', bar.getX());
+            ?.setAttribute('x', bar.getX());
         this.handle_group
             .querySelector('.handle.right')
-            .setAttribute('x', bar.getEndX());
+            ?.setAttribute('x', bar.getEndX());
         const handle = this.group.querySelector('.handle.progress');
         handle && handle.setAttribute('cx', this.$bar_progress.getEndX());
+        if (this.handles) this.hide_covering_handles();
     }
 
     update_arrow_position() {
