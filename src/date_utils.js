@@ -14,7 +14,34 @@ const MS_PER = {
     [MILLISECOND]: 1,
 };
 
+const ZONE = '(?:Z|([+-]\\d{2}):?(\\d{2})?)$';
+const WITH_ZONE = new RegExp(
+    `^(\\d{4}-\\d{2}-\\d{2})[T ](\\d{2}:\\d{2}.*?)${ZONE}`,
+);
+const ZONED_MIDNIGHT = new RegExp(`[T ]00:00(:00(\\.0+)?)?${ZONE}`);
+
 export default {
+    /** Whether it has no time, or is at midnight. */
+    is_whole_day(date) {
+        if (date instanceof Date)
+            return Number(date) === Number(this.start_of(date, 'day'));
+        return (
+            typeof date === 'string' &&
+            /^\d+(-\d+)*([T ]00:00(:00(\.0+)?)?)?$/.test(
+                date.replace(ZONED_MIDNIGHT, ''),
+            )
+        );
+    },
+    has_zone(date) {
+        return typeof date === 'string' && WITH_ZONE.test(date);
+    },
+    /** The exact moment of a text with a time zone, else its date and time as written. */
+    parse_moment(date) {
+        const [, day, time, hours, minutes = '00'] =
+            (typeof date === 'string' && WITH_ZONE.exec(date)) || [];
+        if (!day) return this.parse(date);
+        return new Date(`${day}T${time}${hours ? `${hours}:${minutes}` : 'Z'}`);
+    },
     parse_duration(duration) {
         const regex = /([0-9]+)(y|min|ms|m|d|h|s)/gm;
         const matches = regex.exec(duration);
@@ -42,8 +69,8 @@ export default {
         }
         if (typeof date === 'string') {
             // midnight in a zone stands for the day, which is the same everywhere
-            date = date.replace(/T00:00(:00(\.0+)?)?(Z|[+-]\d{2}:?\d{2})$/, '');
-            if (/T.*(Z|[+-]\d{2}:?\d{2})$/.test(date)) return new Date(date);
+            date = date.replace(ZONED_MIDNIGHT, '');
+            if (WITH_ZONE.test(date)) return this.parse_moment(date);
 
             let date_parts, time_parts;
             const parts = date.split(/[ T]/);

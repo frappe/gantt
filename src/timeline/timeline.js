@@ -169,8 +169,8 @@ function default_icon_html(name, size = 'sm') {
 
 const pad = (number) => String(number).padStart(2, '0');
 
-/** A task with no end ends on its start. */
-const task_end = (task) => task.end || task.start;
+/** A task with no end, or one that is no date, ends on its start. */
+const task_end = (task) => (is_valid(parse(task.end)) ? task.end : task.start);
 
 function is_known_locale(locale) {
     try {
@@ -949,7 +949,7 @@ export class Timeline {
 
     /** Whether the task has no end of its own: drags keep it without one. */
     has_no_end(task) {
-        return task.no_end ?? (!task.point && !task.end);
+        return task.no_end ?? (!task.point && !is_valid(parse(task.end)));
     }
 
     /** Whether the end is before the start: the bar is drawn at its start. */
@@ -1560,7 +1560,9 @@ export class Timeline {
 					${this.preview_html(saved, preview)}
 					${marker}
 					<span class="gantt-label ${muted}" style="left: ${label_x}px">${
-                        task.state === 'stopped' ? `<s>${title}</s>` : title
+                        task.state === 'stopped'
+                            ? `<s><bdi>${title}</bdi></s>`
+                            : `<bdi>${title}</bdi>`
                     }${this.notes_html(task)}</span>
 					<button type="button" class="gantt-edge" data-id="${id}" hidden></button>
 				</div>
@@ -1605,7 +1607,7 @@ export class Timeline {
         return notes
             .map(
                 ([kind, text]) =>
-                    `<span class="gantt-note ${kind}"> · ${esc(text)}</span>`,
+                    `<span class="gantt-note ${kind}"> · <bdi>${esc(text)}</bdi></span>`,
             )
             .join('');
     }
@@ -2082,6 +2084,7 @@ export class Timeline {
             delta: 0,
             moved: false,
             label: el.parentElement.querySelector('.gantt-label'),
+            tasks: this.opts.tasks,
         };
         el.setPointerCapture(e.pointerId);
         el.addEventListener('pointermove', this.on_pointermove);
@@ -2215,7 +2218,7 @@ export class Timeline {
             ...this.notes_of({ ...at, change: null }),
         ];
         drag.label.innerHTML =
-            esc(`${drag.task.name} · ${dates}`) +
+            `<bdi>${esc(drag.task.name)}</bdi> · <bdi>${esc(dates)}</bdi>` +
             this.note_list_html(
                 drag.notes.map(([kind, text]) => [
                     kind === 'moved' ? 'warning' : kind,
@@ -2283,6 +2286,7 @@ export class Timeline {
             ...this.hidden_tasks,
             ...others,
         ]) {
+            if (row.values?.[resource] !== value) continue;
             const id = String(row.id);
             if (skip.has(id)) continue;
             skip.add(id);
@@ -2290,7 +2294,6 @@ export class Timeline {
             if (
                 other.start &&
                 !this.has_bad_dates(other) &&
-                other.values?.[resource] === value &&
                 !['done', 'stopped'].includes(other.state) &&
                 this.overlaps(day(until), day(other.start)) &&
                 this.overlaps(day(this.busy_until(other)), day(start))
@@ -2334,9 +2337,9 @@ export class Timeline {
         ];
         const saved = days(task.start, task_end(task));
         const own = this.own_off(task);
-        // the row's own notes name a leave
+        // the row's own notes name this leave
         const on_leave = (date) =>
-            own?.some(
+            this.at(task, start, end).off?.some(
                 ({ from, to, label }) => label && from <= date && date <= to,
             );
         return days(start, end).find(
@@ -2729,10 +2732,13 @@ export class Timeline {
                 () => !this.destroyed && this.drop(drag, true),
                 () => !this.destroyed && this.render_late(),
             );
-        // the app can have given new rows during the drag
-        const id = String(drag.task.id);
-        drag.task =
-            this.opts.tasks.find((task) => String(task.id) === id) || drag.task;
+        // the app gave new rows during the drag
+        if (this.opts.tasks !== drag.tasks) {
+            const id = String(drag.task.id);
+            drag.task =
+                this.opts.tasks.find((task) => String(task.id) === id) ||
+                drag.task;
+        }
         const dates = this.changed_dates(drag);
         if (!dates.start && !dates.end) return this.render_late();
         const { start, end } = this.dragged_dates(drag);

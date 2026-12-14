@@ -152,7 +152,20 @@ export default class Gantt {
                     return false;
                 }
 
-                task._start = date_utils.parse(task.start);
+                // from midnight in a zone to an hour is a time, not whole days
+                const has_hours =
+                    typeof task.end !== 'string' &&
+                    /\d(h|min|ms|s)/.test(task.duration);
+                const has_times =
+                    has_hours ||
+                    [task.start, task.end].some(
+                        (date) => date && !date_utils.is_whole_day(date),
+                    );
+                const parse = (date) =>
+                    has_times
+                        ? date_utils.parse_moment(date)
+                        : date_utils.parse(date);
+                task._start = parse(task.start);
                 if (task.end === undefined && task.duration !== undefined) {
                     task.end = task._start;
                     let durations = task.duration.split(' ');
@@ -167,7 +180,7 @@ export default class Gantt {
                     console.error(`task "${task.id}" doesn't have an end date`);
                     return false;
                 }
-                task._end = date_utils.parse(task.end);
+                task._end = parse(task.end);
                 if (isNaN(task._start) || isNaN(task._end)) {
                     console.error(`task "${task.id}" has an invalid date`);
                     return false;
@@ -194,7 +207,12 @@ export default class Gantt {
                 // if hours is not set, assume the last day is full day
                 // e.g: 2018-09-09 becomes 2018-09-09 23:59:59
                 const task_end_values = date_utils.get_date_values(task._end);
-                if (task_end_values.slice(3).every((d) => d === 0)) {
+                const is_exact =
+                    has_hours || (has_times && date_utils.has_zone(task.end));
+                if (
+                    !is_exact &&
+                    task_end_values.slice(3).every((d) => d === 0)
+                ) {
                     task._end = date_utils.add(task._end, 24, 'hour');
                 }
 
@@ -463,7 +481,10 @@ export default class Gantt {
                     this.tasks.length -
                 10,
             this.options.container_height !== 'auto'
-                ? parseFloat(getComputedStyle(this.$container).height) || 0
+                ? // an element that is not in the page yet has no height
+                  parseFloat(getComputedStyle(this.$container).height) ||
+                      parseFloat(this.options.container_height) ||
+                      0
                 : 0,
         );
 

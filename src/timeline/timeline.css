@@ -360,7 +360,9 @@
     top: calc(50% - 10px);
     line-height: 20px;
     white-space: nowrap;
-    unicode-bidi: plaintext;
+    /* the name stays beside its bar, also an Arabic or Hebrew one with notes after it */
+    direction: ltr;
+    unicode-bidi: isolate;
     cursor: pointer;
     color: var(--ink-gray-7, #383838);
     font-size: var(--text-sm, 13px);

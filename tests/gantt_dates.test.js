@@ -24,6 +24,21 @@ test('parses ISO times, with and without a zone', () => {
         );
 });
 
+test('midnight in a zone beside a time is an exact moment', () => {
+    assert.equal(date_utils.is_whole_day('2025-01-01T00:00:00Z'), true);
+    assert.equal(date_utils.is_whole_day('2025-01-01'), true);
+    assert.equal(date_utils.is_whole_day('2025-01-01T04:00:00Z'), false);
+    for (const moment of [
+        '2025-01-01T00:00:00Z',
+        '2025-01-01 00:00:00+00',
+        '2025-01-01T05:30:00+0530',
+    ])
+        assert.equal(
+            date_utils.parse_moment(moment).getTime(),
+            Date.UTC(2025, 0, 1),
+        );
+});
+
 test('reads minutes as minutes and not as months', () => {
     assert.deepEqual(date_utils.parse_duration('30min'), {
         duration: 30,

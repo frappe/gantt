@@ -1,6 +1,8 @@
 import date_utils from './date_utils';
 import { $, createSVG, animateSVG } from './svg_utils';
 
+const MIN_WIDTH = 4;
+
 export default class Bar {
     constructor(gantt, task) {
         this.set_defaults(gantt, task);
@@ -70,7 +72,11 @@ export default class Bar {
             this.gantt.options.bar_corner_radius,
             max_radius,
         );
-        this.width = this.gantt.config.column_width * this.duration;
+        // a task of some minutes stays visible in Day and longer views
+        this.width = Math.max(
+            this.gantt.config.column_width * this.duration,
+            MIN_WIDTH,
+        );
         if (!this.task.progress || this.task.progress < 0)
             this.task.progress = 0;
         if (this.task.progress > 100) this.task.progress = 100;
@@ -573,18 +579,29 @@ export default class Bar {
     compute_progress() {
         this.progress_width = this.$bar_progress.getWidth();
         this.x = this.$bar_progress.getBBox().x;
-        const progress_area = this.x + this.progress_width;
+        const width = this.$bar.getWidth();
+        const total = width - this.ignored_width(width);
+        if (total <= 0) return 0;
         const progress =
-            this.progress_width -
-            this.gantt.config.ignored_positions.reduce((acc, val) => {
-                return acc + (val >= this.x && val <= progress_area);
-            }, 0) *
-                this.gantt.config.column_width;
-        if (progress < 0) return 0;
-        const total =
-            this.$bar.getWidth() -
-            this.ignored_duration_raw * this.gantt.config.column_width;
-        return parseInt((progress / total) * 100, 10);
+            this.progress_width - this.ignored_width(this.progress_width);
+        return Math.min(100, parseInt((progress / total) * 100, 10));
+    }
+
+    /** How much of the first `width` of the bar lies on ignored days. */
+    ignored_width(width) {
+        const { unit, step, column_width, ignored_positions } =
+            this.gantt.config;
+        const day =
+            (date_utils.convert_scales('1d', unit) / step) * column_width;
+        return ignored_positions.reduce(
+            (sum, x) =>
+                sum +
+                Math.max(
+                    0,
+                    Math.min(x + day, this.x + width) - Math.max(x, this.x),
+                ),
+            0,
+        );
     }
 
     compute_expected_progress() {
@@ -638,9 +655,6 @@ export default class Bar {
                     date_utils.to_units(this.task._start, unit),
                 0,
             ) / step;
-        this.ignored_duration_raw =
-            date_utils.convert_scales(this.task.ignored_duration + 'd', unit) /
-            step;
     }
 
     update_attr(element, attr, value) {
