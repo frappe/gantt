@@ -209,13 +209,13 @@ export default class Bar {
             x_coord = this.x + this.image_size + 5;
         }
 
-        createSVG('text', {
+        const label = createSVG('text', {
             x: x_coord,
             y: this.y + this.height / 2,
-            innerHTML: this.task.name,
             class: 'bar-label',
             append_to: this.bar_group,
         });
+        label.textContent = this.task.name;
         // labels get BBox in the next tick
         requestAnimationFrame(() => this.update_label_position());
     }

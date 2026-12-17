@@ -126,9 +126,8 @@ const DEFAULT_OPTIONS = {
     move_dependencies: true,
     padding: 18,
     popup: (ctx) => {
-        ctx.set_title(ctx.task.name);
-        if (ctx.task.description) ctx.set_subtitle(ctx.task.description);
-        else ctx.set_subtitle('');
+        ctx.get_title().textContent = ctx.task.name;
+        ctx.get_subtitle().textContent = ctx.task.description || '';
 
         const start_date = date_utils.format(
             ctx.task._start,
