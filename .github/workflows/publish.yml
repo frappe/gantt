@@ -3,24 +3,33 @@ on:
     push:
         branches: [master]
 
+concurrency:
+    group: release-${{ github.ref }}
+    cancel-in-progress: false
+
 permissions:
   id-token: write # Required for OIDC
-  contents: read
+  contents: write
+  issues: write
+  pull-requests: write
 
 jobs:
     publish:
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v4
+              with:
+                  fetch-depth: 0
             - uses: pnpm/action-setup@v4
               with:
                   version: 9
             - uses: actions/setup-node@v6
               with:
                   node-version: 24
-                  registry-url: 'https://registry.npmjs.org'
 
             - run: pnpm install
             - run: pnpm prettier-check
             - run: pnpm build
-            - run: npm publish
+            - run: npx semantic-release@25
+              env:
+                  GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
