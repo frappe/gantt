@@ -164,7 +164,7 @@ export default {
             HH: values[3],
             mm: values[4],
             ss: values[5],
-            SSS: values[6],
+            SSS: padStart(values[6], 3, 0),
             D: values[2],
             MMMM: month_name_capitalized,
             MMM: dateTimeFormatShort.format(date),

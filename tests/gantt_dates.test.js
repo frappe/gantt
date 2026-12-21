@@ -24,6 +24,24 @@ test('parses ISO times, with and without a zone', () => {
         );
 });
 
+test('formats milliseconds as three digits', () => {
+    const date = new Date(2025, 0, 1, 9, 8, 7);
+
+    for (const [milliseconds, expected] of [
+        [0, '000'],
+        [5, '005'],
+        [42, '042'],
+        [300, '300'],
+    ]) {
+        date.setMilliseconds(milliseconds);
+        assert.equal(date_utils.format(date, 'ss.SSS'), `07.${expected}`);
+        assert.equal(
+            date_utils.format(date),
+            `2025-01-01 09:08:07.${expected}`,
+        );
+    }
+});
+
 test('midnight in a zone is a day, or a moment when hours follow it', () => {
     const read = (...dates) => date_utils.read_dates(...dates);
     const hour = Date.UTC(2025, 0, 1);
