@@ -45,7 +45,7 @@ const DEFAULT_VIEW_MODES = [
         lower_text: 'HH',
         upper_text: (d, ld, lang) =>
             !ld || d.getDate() !== ld.getDate()
-                ? d.getMonth() !== d.getMonth()
+                ? !ld || d.getMonth() !== ld.getMonth()
                     ? date_utils.format(d, 'D MMM', lang)
                     : date_utils.format(d, 'D', lang)
                 : '',
