@@ -122,3 +122,10 @@ test('format', () => {
     const date = date_utils.parse('2016-02-29 16:08:34.3');
     expect(date_utils.format(date)).toBe('2016-02-29 16:08:34.300');
 });
+
+test('Format: capitalizes month names with the casing rules of the language', () => {
+    const date = date_utils.parse('2026-06-15');
+
+    expect(date_utils.format(date, 'MMMM', 'az')).toBe('İyun');
+    expect(date_utils.format(date, 'MMMM', 'en')).toBe('June');
+});
