@@ -10,6 +10,17 @@
     border-radius: 8px;
     isolation: isolate;
 
+    /* Let the SVG size the scrollable area, leaving room for the scrollbar. */
+    display: grid;
+    grid-template-columns: 100%;
+    align-items: start;
+
+    & > .gantt,
+    & > .grid-header,
+    & > .extras {
+        grid-area: 1 / 1;
+    }
+
     & .popup-wrapper {
         position: absolute;
         top: 0;
@@ -238,7 +249,6 @@
 .gantt {
     user-select: none;
     -webkit-user-select: none;
-    position: absolute;
 
     & .grid-background {
         fill: none;
