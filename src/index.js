@@ -101,11 +101,10 @@ export default class Gantt {
         };
         for (let name in CSS_VARIABLES) {
             let setting = this.options[CSS_VARIABLES[name]];
-            if (setting !== 'auto')
-                this.$container.style.setProperty(
-                    '--gv-' + name,
-                    isNaN(setting) ? setting : setting + 'px',
-                );
+            this.$container.style.setProperty(
+                '--gv-' + name,
+                isNaN(setting) ? setting : setting + 'px',
+            );
         }
 
         this.config = {
@@ -494,8 +493,6 @@ export default class Gantt {
             width: '100%',
         });
         this.grid_height = grid_height;
-        if (this.options.container_height === 'auto')
-            this.$container.style.height = grid_height + 'px';
     }
 
     make_grid_rows() {
